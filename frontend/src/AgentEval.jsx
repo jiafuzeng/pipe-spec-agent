@@ -70,12 +70,6 @@ function Compare({ standard, turn, round }) {
   const resultHtml = highlight(renderMarkdown(turn?.answer || ""), turn?.forbidden, "fail-forbid");
   return (
     <div className="eval-panes">
-      <section className="eval-pane standard">
-        <h3>标准答案{round}</h3>
-        <div className="pane-body reply markdown">
-          <div className="reply-md" dangerouslySetInnerHTML={{ __html: standardHtml }} />
-        </div>
-      </section>
       <section className={"eval-pane result" + (turn ? (failed ? " fail" : " pass") : " empty")}>
         <h3>系统结果{round}{turn ? (turn.passed ? " · 通过" : " · 未通过") : ""}</h3>
         <div className="pane-body">
@@ -88,8 +82,33 @@ function Compare({ standard, turn, round }) {
         </div>
         <Failures turn={turn} />
       </section>
+      <section className="eval-pane standard">
+        <h3>标准答案{round}</h3>
+        <div className="pane-body reply markdown">
+          <div className="reply-md" dangerouslySetInnerHTML={{ __html: standardHtml }} />
+        </div>
+      </section>
     </div>
   );
+}
+
+function revealed(cases, progress) {
+  const order = new Map(cases.map((row, index) => [row.id, index]));
+  const rows = [];
+  const seen = new Set();
+  for (const item of progress?.finished || []) {
+    const row = cases.find((candidate) => candidate.id === item.id);
+    if (row && !seen.has(row.id)) {
+      seen.add(row.id);
+      rows.push(row);
+    }
+  }
+  if (progress?.id && !seen.has(progress.id)) {
+    const current = cases.find((candidate) => candidate.id === progress.id);
+    if (current) rows.push(current);
+  }
+  rows.sort((a, b) => order.get(b.id) - order.get(a.id));
+  return rows;
 }
 
 function progressLine(progress) {
@@ -175,6 +194,7 @@ export function AgentEval() {
       }
     }
     setError("");
+    if (revision > 0) setReport(null);
     follow(revision > 0);
     return () => {
       controller.abort();
@@ -182,9 +202,17 @@ export function AgentEval() {
     };
   }, [revision]);
   const running = Boolean(progress?.active);
-  const gold = report?.dataset === "gold_answers";
-  const summary = !running && gold && report.summary?.total ? report.summary : null;
-  const byId = new Map((gold ? report.results || [] : []).map((row) => [row.id, row]));
+  const shown = running ? null : report;
+  const gold = shown?.dataset === "gold_answers";
+  const summary = gold && shown.summary?.total ? shown.summary : null;
+  const byId = new Map(
+    (running
+      ? (progress?.finished || []).filter((row) => Array.isArray(row.turns))
+      : (gold ? shown.results || [] : [])
+    ).map((row) => [row.id, row]),
+  );
+  const cases = standards?.cases || [];
+  const visible = running ? revealed(cases, progress) : cases;
   const done = progress?.finished?.length || 0;
   const total = progress?.total || standards?.cases?.length || 0;
   const percent = total ? Math.round((done / total) * 100) : 0;
@@ -202,9 +230,17 @@ export function AgentEval() {
           <div className="eval-bar" aria-hidden="true"><i style={{ width: `${percent}%` }} /></div>
         </div>
       )}
+      {summary && (
+        <div className="eval-metrics">
+          {[
+            ["通过", summary.passed + " / " + summary.total],
+            ["要点覆盖", summary.coverage?.toFixed(3) ?? "—"],
+          ].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value}</strong></div>)}
+        </div>
+      )}
       <section className="panel">
         <h2>任务书九题标准答案</h2>
-        <p className="standard-note">每一题上栏是标准答案，下栏是系统实际回答。未通过的内容分三种颜色。</p>
+        <p className="standard-note">每一题上栏是系统结果，下栏是标准答案。未通过的内容分三种颜色。</p>
         <p className="eval-legend">
           <span className="swatch miss">未覆盖</span>
           <span className="swatch forbid">超出标准</span>
@@ -212,7 +248,7 @@ export function AgentEval() {
         </p>
         {standardsError && <p className="warning" role="alert">{standardsError}</p>}
         {!standards && !standardsError && <p role="status">正在读取标准答案…</p>}
-        {standards?.cases.map((row) => (
+        {visible.map((row) => (
           <Gold
             key={row.id}
             row={row}
@@ -233,17 +269,9 @@ export function AgentEval() {
           <button type="button" onClick={() => setRevision((n) => n + 1)}>重试</button>
         </p>
       )}
-      {!report && !error && <p role="status">正在读取评测报告…</p>}
-      {report && !gold && <p>已有报告不是按这九题标准答案评测的。重新评测后会按标准答案覆盖要点。</p>}
-      {gold && !running && !report.summary?.total && <p>还没有评测结果。重新评测时，这里会显示做到哪一题。</p>}
-      {summary && (
-        <div className="eval-metrics">
-          {[
-            ["通过", summary.passed + " / " + summary.total],
-            ["要点覆盖", summary.coverage?.toFixed(3) ?? "—"],
-          ].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value}</strong></div>)}
-        </div>
-      )}
+      {!shown && !error && !running && <p role="status">正在读取评测报告…</p>}
+      {shown && !gold && <p>已有报告不是按这九题标准答案评测的。重新评测后会按标准答案覆盖要点。</p>}
+      {gold && !shown.summary?.total && <p>还没有评测结果。重新评测时，这里会显示做到哪一题。</p>}
     </div>
   );
 }

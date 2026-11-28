@@ -60,6 +60,11 @@ def needs_domain_rule(question):
     return bool(re.search(r"Smax|流砂|错口|土质|缺陷纵向|单处分值", question))
 
 
+def needs_formula_text(question):
+    """公式、分档和修复指数用工作底稿说明，不必等正式发布。"""
+    return bool(re.search(r"公式|分档|修复指数|\bRI\b", question or "", re.I))
+
+
 def usable_rule(rule, allow_fixture):
     mode, status = rule.get("rule_mode"), rule.get("status")
     if not rule.get("fields"):
@@ -221,8 +226,15 @@ async def collect_parameters(state):
         if name == "T" and issues_soil:
             issues.append(issues_soil)
         elif (not values or (need_baseline and name not in params)) and not derived:
+            hint = f.get("description") or "用于计算该指标的参数项"
+            if name == "E" and "管径" not in hint:
+                hint += "；也可给出管径"
+            if name == "K" and "地区" not in hint:
+                hint += "；也可给出地区类别"
+            if name == "T" and "土质" not in hint:
+                hint += "；也可给出土质"
             issues.append(
-                f"{name}（{f.get('label_zh', name)}）：{f.get('description') or '用于计算该指标的参数项'}。依据 {'、'.join(f.get('evidence_refs', []))}"
+                f"{name}（{f.get('label_zh', name)}）：{hint}。依据 {'、'.join(f.get('evidence_refs', []))}"
             )
         for value in values:
             try:
@@ -249,7 +261,8 @@ async def collect_parameters(state):
         emit("plan_step", dict(progress_id="calc-params", text="参数未齐，等待确认：" + brief))
         return waiting(
             state,
-            _formula_note(state)
+            "现在不能计算。补齐之前不调用计算工具。\n"
+            + _formula_note(state)
             + "请补充或确认：\n"
             + "\n".join("- " + x for x in issues),
             params,
@@ -283,17 +296,35 @@ def references(record):
     return refs
 
 
+def _embedded_quotes(rule, clauses):
+    lines = []
+    for item in rule.get("evidence") or []:
+        if not isinstance(item, dict) or item.get("clause_no") not in clauses:
+            continue
+        quote = str(item.get("quote") or "").strip()
+        line = quote + "（" + item["clause_no"] + "）"
+        if len(quote) >= 8 and line not in lines:
+            lines.append(line)
+    return "\n".join(lines)
+
+
 def _formula_note(state):
-    if "公式" not in state["original_query"]:
+    query = state["original_query"]
+    if not needs_formula_text(query):
         return ""
     rule = state["rule"]
     allowed = set(references(rule))
-    quotes = "".join(
-        item["quote"] + "（" + item["clause_no"] + "）\n"
-        for item in state.get("evidence") or []
-        if isinstance(item, dict) and item.get("clause_no") in allowed
-    )
-    return f"{rule.get('formula', '')}（{'、'.join(references(rule))}）\n" + quotes
+    quotes = []
+    for item in state.get("evidence") or []:
+        if isinstance(item, dict) and item.get("clause_no") in allowed and item.get("quote"):
+            line = item["quote"] + "（" + item["clause_no"] + "）"
+            if line not in quotes:
+                quotes.append(line)
+    embedded = ""
+    if re.search(r"分档|K", query):
+        embedded = _embedded_quotes(rule, {"表8.3.4-1"})
+    head = f"{rule.get('formula', '')}（{'、'.join(references(rule))}）"
+    return "\n".join(part for part in (head, *quotes, embedded) if part) + "\n"
 
 
 def _cite(refs):
@@ -932,7 +963,8 @@ def report(state):
 def build_calculation(caller=call_tool, *, allow_fixture=False):
     async def schema(state):
         args = {"calculation_type": state["kind"]}
-        if needs_domain_rule(state["original_query"]):
+        question = state["original_query"]
+        if needs_domain_rule(question) or needs_formula_text(question):
             args["include_worksheet"] = True
         rule = await invoke("get_calculation_schema", args, caller)
         if rule.get("error"):

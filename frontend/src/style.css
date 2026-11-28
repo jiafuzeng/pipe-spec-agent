@@ -1546,8 +1546,12 @@ figure th {
 .eval-case summary span { display: block; margin-left: 1em; }
 .eval-case summary span.pass { color: var(--green); }
 .eval-case summary span.fail { color: #88382e; }
+.eval-case summary span.cite { color: #6a3e0b; }
 .eval-case summary span.run { color: #1d5f8a; }
 .eval-case summary span.wait { color: var(--muted); }
+.eval-pane.result.cite { border-color: #e6d3a8; background: #fffaf1; }
+.eval-pane.result.cite h3 { color: #6a3e0b; }
+.eval-pane .fail-miss, .eval-pane .fail-forbid, .eval-pane .fail-chart { display: block; width: 100%; margin: 0 0 8px; }
 .eval-detail { padding: 8px 16px 16px; background: var(--sand); }
 .eval-detail h3 { margin: 0 0 8px; font-size: 14px; }
 .eval-detail .reply { cursor: auto; font-size: 15px; padding-top: 0; }

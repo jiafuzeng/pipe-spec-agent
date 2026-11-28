@@ -37,6 +37,17 @@ let agentProgress = {
   finished: [],
 };
 let runPolls = 0;
+let ragProgress = {
+  status: "idle",
+  active: false,
+  index: 0,
+  total: 30,
+  id: "",
+  title: "",
+  phase: "",
+  finished: [],
+};
+let ragPolls = 0;
 window.fetch = async (url, opts = {}) => {
   if (url.includes("/evaluations/agent/standards")) {
     return Response.json(JSON.parse(readFileSync("../agentEval/gold_answers.json", "utf8")));
@@ -58,7 +69,29 @@ window.fetch = async (url, opts = {}) => {
   if (url.includes("/evaluations/agent/progress")) {
     if (agentProgress.status === "running") {
       runPolls += 1;
-      if (runPolls > 1) {
+      if (runPolls === 2) {
+        agentProgress = {
+          status: "running",
+          active: true,
+          index: 2,
+          total: 9,
+          id: "SPEC-02",
+          title: "三种检测的定义与适用差异",
+          phase: "第 1 轮",
+          finished: [{
+            id: "SPEC-01",
+            passed: false,
+            turns: [{
+              index: 0,
+              passed: false,
+              answer: "新写出的编制目的",
+              missing: ["附属构筑物"],
+              forbidden: [],
+              chart_failure: "",
+            }],
+          }],
+        };
+      } else if (runPolls > 2) {
         agentProgress = {
           ...agentProgress,
           status: "done",
@@ -82,6 +115,47 @@ window.fetch = async (url, opts = {}) => {
         turns: [{ index: 0, passed: false, answer: "只写了编制目的", missing: ["附属构筑物"], forbidden: [], chart_failure: "" }],
       }],
     });
+  }
+  if (url.includes("/evaluations/rag/runs")) {
+    ragProgress = {
+      status: "running",
+      active: true,
+      index: 1,
+      total: 30,
+      id: "RAG-01",
+      title: "编制目的与适用范围",
+      phase: "正在检索",
+      finished: [],
+    };
+    ragPolls = 0;
+    return Response.json(ragProgress);
+  }
+  if (url.includes("/evaluations/rag/progress")) {
+    if (ragProgress.status === "running") {
+      ragPolls += 1;
+      if (ragPolls === 2) {
+        ragProgress = {
+          status: "running",
+          active: true,
+          index: 2,
+          total: 30,
+          id: "RAG-02",
+          title: "三种检测的定义",
+          phase: "正在检索",
+          finished: [{
+            id: "RAG-01",
+            query: "新检索到的编制目的",
+            score: 100,
+            evidence_score: 100,
+            matches: [{ clause: "1.0.1", page_pdf: 7, quote: "制定本规程", rank: 1, citation_rank: 1 }],
+            top5: [{ id: "h1", clause: "1.0.1", page: 7, quote: "制定本规程" }],
+          }],
+        };
+      } else if (ragPolls > 2) {
+        ragProgress = { ...ragProgress, status: "done", active: false, phase: "评测完成" };
+      }
+    }
+    return Response.json(ragProgress);
   }
   if (url.includes("/evaluations/rag")) return Response.json(JSON.parse(readFileSync("../ragEval/hybrid_scores.json", "utf8")));
   if (url.endsWith("/limits"))
@@ -254,11 +328,33 @@ console.log(
 );
 window.location.hash = "ragEval";
 window.dispatchEvent(new window.Event("hashchange"));
-await tick();
+for (let i = 0; i < 20 && doc.querySelectorAll(".eval-case").length < 30; i++) await tick();
 assert.match(doc.querySelector(".eval-page").textContent, /多路召回 \+ 相关性重排/);
 assert.equal(doc.querySelector("option[value=bm25]"), null);
 assert.equal(doc.querySelectorAll(".eval-case").length, 30);
 assert.match(doc.querySelector(".eval-case").textContent, /正文 100 分 · 引用 100 分/);
+assert.match(doc.querySelector(".eval-case").textContent, /通过/);
+doc.querySelector(".eval-case").open = true;
+await tick();
+assert.ok(doc.querySelector(".eval-case .eval-pane.standard"));
+assert.match(doc.querySelector(".eval-case .eval-pane.standard").textContent, /标注依据/);
+assert.match(doc.querySelector(".eval-case .eval-pane.result").textContent, /检索结果/);
+[...doc.querySelectorAll("button")].find((b) => b.textContent.includes("刷新报告")).click();
+for (let i = 0; i < 30 && !doc.querySelector(".eval-progress"); i++) await tick();
+assert.match(doc.querySelector(".eval-progress").textContent, /已完成 0 \/ 30/);
+assert.match(doc.querySelector(".eval-progress").textContent, /正在评测第 1 题 编制目的与适用范围/);
+assert.equal(doc.querySelectorAll(".eval-case").length, 1);
+assert.match(doc.querySelector(".eval-case").textContent, /进行中/);
+assert.match(doc.querySelector(".eval-case").textContent, /正在检索这一题/);
+await new Promise((r) => setTimeout(r, 1200));
+await tick();
+assert.equal(doc.querySelectorAll(".eval-case").length, 2);
+assert.match(doc.querySelector(".eval-case").textContent, /进行中/);
+assert.match(doc.querySelectorAll(".eval-case")[1].textContent, /新检索到的编制目的/);
+await new Promise((r) => setTimeout(r, 1200));
+await tick();
+assert.equal(doc.querySelector(".eval-progress"), null);
+assert.equal(doc.querySelectorAll(".eval-case").length, 30);
 const filter = doc.querySelector("[aria-label=筛选评测题目]");
 filter.value = "outside";
 filter.dispatchEvent(new window.Event("change", { bubbles: true }));
@@ -285,11 +381,20 @@ for (let i = 0; i < 30 && !doc.querySelector(".eval-progress"); i++) await tick(
 assert.match(doc.querySelector(".eval-progress").textContent, /已完成 0 \/ 9/);
 assert.match(doc.querySelector(".eval-progress").textContent, /正在评测第 1 题 编制目的与适用范围/);
 assert.match(doc.querySelector(".eval-progress").textContent, /第 1 轮/);
+assert.equal(doc.querySelectorAll(".gold-case").length, 1);
 assert.match(doc.querySelector(".gold-case").textContent, /进行中/);
+assert.doesNotMatch(doc.querySelector(".gold-case .eval-pane.result").textContent, /只写了编制目的/);
+assert.match(doc.querySelector(".gold-case .eval-pane.result").textContent, /还没有系统结果/);
 assert.equal(doc.querySelector(".pagehead button").disabled, true);
 await new Promise((r) => setTimeout(r, 1200));
 await tick();
+assert.equal(doc.querySelectorAll(".gold-case").length, 2);
+assert.match(doc.querySelector(".gold-case").textContent, /进行中/);
+assert.match(doc.querySelectorAll(".gold-case")[1].querySelector(".eval-pane.result").textContent, /新写出的编制目的/);
+await new Promise((r) => setTimeout(r, 1200));
+await tick();
 assert.equal(doc.querySelector(".eval-progress"), null);
+assert.equal(doc.querySelectorAll(".gold-case").length, 9);
 assert.match(doc.querySelector(".eval-metrics").textContent, /1 \/ 9/);
 await window.happyDOM.abort();
 await window.close();

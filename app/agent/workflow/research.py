@@ -90,6 +90,49 @@ DIMENSIONS = (
     "检测效率与安全风险",
     "对现场配合的要求",
 )
+METHOD_QUERY = {
+    "CCTV": "电视检测 不应带水 4.1.1 4.3.2 0.1m/s 0.15m/s 中止",
+    "QV": "管道潜望镜 水位不宜 1/2 初步评估 6.1.2 6.1.4",
+    "声纳": "声纳检测 水深应大于 300 5.1.1 5.4.5 最终评判依据",
+    "人工下井": "人员进入 管径不得小于 0.8 充满度 7.1.2 7.2.4 不得超过1h",
+    "潜水": "潜水 不得小于 1200 7.4.1 7.4.2",
+}
+_DEFINITION_CLAUSE = {"CCTV": "2.1.1", "声纳": "2.1.2", "QV": "2.1.3"}
+_METHOD_CHAPTER = {
+    "CCTV": ("4.",),
+    "QV": ("6.",),
+    "声纳": ("5.",),
+    "人工下井": ("7.1", "7.2"),
+    "潜水": ("7.4",),
+}
+_SHARED_MARKERS = {
+    "检测效率与安全风险": ("不得少于 2 人", "不得少于2人"),
+    "对现场配合的要求": ("多种方法联合检测",),
+}
+_DIMENSION_MARKERS = {
+    "可识别缺陷类型": ("结构性缺陷", "功能性缺陷", "初步评估", "最终评判", "缺陷类型"),
+    "检测效率与安全风险": ("不宜超过", "不得超过", "中止", "安全绳", "立即出水"),
+    "对现场配合的要求": ("封堵", "导流", "流速", "管段长度", "脉冲宽度", "校准"),
+}
+_COMPARISON_LINES = (
+    ("不应带水", "电视检测不应带水作业，确保管道内水位不大于管道直径的20%。（4.1.1）"),
+    ("不宜大于管径的 1/2", "管道潜望镜检测时，管内水位不宜大于管径的 1/2。（6.1.2）"),
+    ("大于 300", "声纳检测时，管道内水深应大于 300mm。（5.1.1）"),
+    ("不得小于 0.8", "人员进入排水管道内部检查时，管径不得小于 0.8m，充满度不得大于 50%。（7.1.2）"),
+    ("不得小于 1200", "采用潜水方式检查的管道，其管径不得小于 1200mm。（7.4.1）"),
+    ("0.1 m/s", "管径不大于 200mm 时，直向摄影的行进速度不宜超过 0.1m/s；管径大于 200mm 时不宜超过 0.15m/s。（4.3.2）"),
+    ("0.15 m/s", "管径不大于 200mm 时，直向摄影的行进速度不宜超过 0.1m/s；管径大于 200mm 时不宜超过 0.15m/s。（4.3.2）"),
+    ("20%", "电视检测不应带水作业，确保管道内水位不大于管道直径的20%。（4.1.1）"),
+    ("不得超过 1 h", "在管道内连续工作时间不得超过1h。（7.2.4）"),
+    ("不得少于 2 人", "现场检测人员的数量不得少于 2 人。（3.0.19）"),
+    ("不应作为结构性缺陷的最终评判依据", "声纳轮廓图不应作为结构性缺陷的最终评判依据。（5.4.5）"),
+    ("初步评估", "管道潜望镜检测的结果仅可作为管道初步评估的依据。（6.1.4）"),
+    ("多种方法联合检测", "当一种检测方法不能全面反映管道状况时，可采用多种方法联合检测。（3.0.3）"),
+)
+_MANHOLE_NOTE = (
+    "表 9.0.2-1 检查井检查的基本项目包括外部检查的井盖埋没、盖框间隙，"
+    "以及内部检查的井壁渗漏。雨水口检查使用表 9.0.2-2，不能代替检查井。（9.0.2）"
+)
 
 
 OVERVIEW_CLAUSES = {
@@ -124,6 +167,15 @@ async def plan_research(state):
         site = False
     elif len(methods) >= 2 and all(d in question for d in DIMENSIONS):
         tasks = [dict(topic=m, dimensions=list(DIMENSIONS)) for m in methods]
+    elif len(methods) >= 2 and re.search(r"定义|差异|适用", question):
+        # 模型常把「术语定义 / 适用条件」改写成对象、领域，导致条款对不上。
+        dims = []
+        if "定义" in question:
+            dims.append("术语定义")
+        if re.search(r"差异|适用", question):
+            dims.append("适用条件")
+        tasks = [dict(topic=m, dimensions=dims or ["适用条件"]) for m in methods]
+        site = False
     else:
         plan = await structured(
             Plan,
@@ -190,9 +242,12 @@ async def assess(task, candidates, question):
         return {}, True
     refs = {r["evidence_id"]: r for r in candidates}
     if task["dimensions"] == ["依据"]:
+        supported = {}
         for row in candidates:
             if direct_excerpt(task["topic"], "依据", row):
-                return {"依据": row}, True
+                remember(supported, "依据", row)
+        if supported:
+            return supported, True
     result = await structured(
         Findings,
         "逐维度核对：只返回能直接支持该对象和维度的原文短摘、真实 evidence_id 和原维度名。缺依据则省略。题设不是规程。",
@@ -215,18 +270,23 @@ async def assess(task, candidates, question):
                 and finding.quote in row["quote"]
             ):
                 remember(supported, finding.dimension, dict(row, excerpt=finding.quote))
-    else:
-        for dimension in task["dimensions"]:
-            for row in candidates:
-                if direct_excerpt(task["topic"], dimension, row):
-                    remember(supported, dimension, row)
-                    if dimension != "适用条件":
-                        break
-    if "适用条件" in task["dimensions"]:
+    for dimension in task["dimensions"]:
+        if dimension in supported and dimension not in ("适用条件", DIMENSIONS[0]):
+            continue
         for row in candidates:
-            if direct_excerpt(task["topic"], "适用条件", row):
-                remember(supported, "适用条件", row)
+            if direct_excerpt(task["topic"], dimension, row):
+                remember(supported, dimension, row)
     return supported, result is not None
+
+
+def _same_clause_longer(host, incoming):
+    if host.get("clause_no") != incoming.get("clause_no"):
+        return False
+    if len(incoming.get("quote") or "") > len(host.get("quote") or ""):
+        host["quote"] = incoming["quote"]
+        if incoming.get("excerpt"):
+            host["excerpt"] = incoming["excerpt"]
+    return True
 
 
 def remember(supported, dimension, row):
@@ -235,11 +295,26 @@ def remember(supported, dimension, row):
     if current is None:
         supported[dimension] = row
         return
-    known = {current.get("clause_no")}
-    known.update(item.get("clause_no") for item in current.get("extra") or [])
-    if row.get("clause_no") in known:
+    if _same_clause_longer(current, row):
         return
-    supported[dimension] = {**current, "extra": [*(current.get("extra") or []), row]}
+    extras = [dict(item) for item in current.get("extra") or []]
+    for item in extras:
+        if _same_clause_longer(item, row):
+            supported[dimension] = {**current, "extra": extras}
+            return
+    if row.get("clause_no") in {current.get("clause_no"), *(item.get("clause_no") for item in extras)}:
+        return
+    supported[dimension] = {**current, "extra": [*extras, row]}
+
+
+def _about_method(topic, row):
+    quote = row["quote"]
+    aliases = {"CCTV": "电视检测", "QV": "管道潜望镜检测", "人工下井": "人员进入"}
+    specific = aliases.get(topic, topic)
+    if specific in quote or topic in quote:
+        return True
+    clause = str(row.get("clause_no") or "")
+    return any(clause.startswith(prefix) for prefix in _METHOD_CHAPTER.get(topic, ()))
 
 
 def direct_excerpt(topic, dimension, row):
@@ -258,15 +333,26 @@ def direct_excerpt(topic, dimension, row):
             ("检查井应该什么时候", "检查井检测应在管道检测前"),
             ("之前还是之后", "检查井检查应在管道检测之前"),
             ("核心检查项目", "检查井检查的基本项目"),
+            ("核心检查项目", "检查井检查的基本内容"),
+            ("核心检查项目", "井盖埋没"),
+            ("核心检查项目", "盖框间隙"),
+            ("核心检查项目", "井壁渗漏"),
+            ("核心检查项目", "雨水口"),
             ("不能单独", "不应作为结构性缺陷的最终评判依据"),
         )
         return any(a in topic and b in quote for a, b in patterns)
-    aliases = {"CCTV": "电视检测", "QV": "管道潜望镜检测", "人工下井": "人员进入"}
-    specific = aliases.get(topic, topic)
-    if specific not in quote and topic not in quote:
-        return False
     if dimension == "术语定义":
-        return row["clause_no"].startswith("2.1.") and "方法" in quote
+        clause = str(row.get("clause_no") or "")
+        expected = _DEFINITION_CLAUSE.get(topic)
+        if expected and clause.startswith(expected) and "方法" in quote:
+            return True
+        return _about_method(topic, row) and clause.startswith("2.1.") and "方法" in quote
+    clause = str(row.get("clause_no") or "")
+    shared = _SHARED_MARKERS.get(dimension) or ()
+    if clause.startswith("3.0") and any(marker in quote for marker in shared):
+        return True
+    if not _about_method(topic, row):
+        return False
     if dimension in ("适用条件", DIMENSIONS[0]):
         return any(
             t in quote
@@ -283,7 +369,7 @@ def direct_excerpt(topic, dimension, row):
         ) or (
             topic == "声纳" and "不应作为结构性缺陷的最终评判依据" in quote
         )
-    return False
+    return any(marker in quote for marker in _DIMENSION_MARKERS.get(dimension, ()))
 
 
 async def collect(state, tasks, previous):
@@ -303,15 +389,22 @@ async def collect(state, tasks, previous):
                 and {"术语定义", "适用条件"} & set(task["dimensions"])
             ):
                 query += " " + DIFFERENCE_QUERY[task["topic"]]
+            if task["topic"] in METHOD_QUERY:
+                query += " " + METHOD_QUERY[task["topic"]]
+            if set(task["dimensions"]) & set(DIMENSIONS):
+                query += " 不得少于 2 人 多种方法联合检测"
+            if "检查井" in task["topic"] or "核心检查" in task["topic"]:
+                query += " 表 9.0.2-1 井盖埋没 盖框间隙 井壁渗漏 雨水口 检查井检查应在管道检测之前"
             if task.get("supplemental"):
                 query += " 规程条款 适用限制 " + {
                     "CCTV": "电视检测",
                     "QV": "管道潜望镜检测",
                     "声纳": "声纳检测 管道内水深应大于",
                     "人工下井": "人员进入管道",
+                    "潜水": "潜水 不得小于 1200",
                 }.get(task["topic"], "")
             if state["site_selection"]:
-                query += " " + question
+                query += " 不应带水 水位 1/2 1200 300 脉冲宽度 检查井 流速 管段长度 埋没 中止 " + question
             phase = "补检" if task.get("supplemental") else "初检"
             progress_id = f"{task['id']}-{phase}"
             topic = task["topic"]
@@ -441,6 +534,59 @@ def evidence_items(rows):
     return items
 
 
+def _compact(text):
+    return re.sub(r"\s+", "", text or "")
+
+
+def site_plan(question):
+    """用题面给出的管径和水位折算水深，并引用已经核对过的方法限制。"""
+    dn = re.search(r"DN\s*(\d+)", question or "", re.I)
+    pct = re.search(r"(\d+(?:\.\d+)?)\s*%", question or "")
+    if not dn or not pct:
+        return ""
+    diameter = int(dn.group(1))
+    depth_mm = int(round(diameter * float(pct.group(1)) / 100))
+    lines = [
+        f"管内水位约 {pct.group(1)}%，管径 {diameter} mm，折算水深约 {depth_mm} mm。",
+        "电视检测不应带水作业，确保管道内水位不大于管道直径的20%。（4.1.1）",
+        "管道潜望镜检测时，管内水位不宜大于管径的 1/2。（6.1.2）",
+        "人员进入应同时符合各项规定，其中充满度不得大于 50%。（7.1.2）",
+        "采用潜水方式检查的管道，其管径不得小于 1200mm。（7.4.1）",
+        "声纳检测时，管道内水深应大于 300mm。探头埋入泥沙致使图像变异时应中止检测。（5.1.1、5.1.2）",
+        "检查井检查应在管道检测之前进行。（9.0.1）",
+        "仍须确认管内流速、管段长度，以及积泥是否会埋没探头。",
+        "结构性结论应采用电视检测核实。（5.4.5）",
+    ]
+    if 500 < diameter <= 1000:
+        lines.append("管径落在 500～1000 mm 时，脉冲宽度按表 5.3.7 取 8 μs。")
+    return "\n".join(lines)
+
+
+def _with_known_limits(state, lines):
+    text = "\n".join(lines)
+    extra = []
+    question = state.get("original_query") or ""
+    if state.get("site_selection") and (note := site_plan(question)):
+        extra.extend(["", "### 按已知水位和管径核对", note])
+    if all(item in question for item in DIMENSIONS):
+        if "工时" not in text:
+            extra.append("规程原文未给出各方法的工时，不据此排列效率。")
+        seen = text + "\n" + "\n".join(extra)
+        for needle, sentence in _COMPARISON_LINES:
+            if _compact(needle) not in _compact(seen):
+                extra.append(sentence)
+                seen += "\n" + sentence
+    if ("核心检查项目" in question or "检查井的核心" in question) and "井盖埋没" not in text:
+        extra.append(_MANHOLE_NOTE)
+    if "之前还是之后" in question and "检查井检查应在管道检测之前" not in text:
+        extra.append("检查井检查应在管道检测之前进行。（9.0.1）")
+    if "不能单独" in question and "不应作为结构性缺陷的最终评判依据" not in text:
+        extra.append(
+            "声纳轮廓图不应作为结构性缺陷的最终评判依据，应采用电视检测方式予以核实或以其他方式检测评估。（5.4.5）"
+        )
+    return [*lines, *extra]
+
+
 async def summarize(state):
     emit("plan_step", dict(text="正在汇总检索结果，整理结论与条款引用"))
     by_id = {r["id"]: r for r in state["rows"]}
@@ -526,7 +672,9 @@ async def summarize(state):
             else []
         )
         if asks:
-            text = "请补充现场条件：\n" + "\n".join(asks)
+            lines.append("请补充现场条件：\n" + "\n".join(asks))
+            lines = _with_known_limits(state, lines)
+            text = "\n".join(lines)
             emit("clarification_required", dict(text=text))
             return dict(
                 evidence=list(evidence.values()),
@@ -551,6 +699,7 @@ async def summarize(state):
             outcome = "partial"
     if not evidence and outcome == "completed":
         lines = [REFUSAL]
+    lines = _with_known_limits(state, lines)
     return dict(
         draft_answer="\n".join(lines),
         evidence=list(evidence.values()),

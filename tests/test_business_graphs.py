@@ -357,7 +357,39 @@ class ExcerptTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("300mm", draft)
         self.assertIn("初步评估", draft)
         self.assertIn("最终评判依据", draft)
+        self.assertIn("闭路电视系统进行管道检测", draft)
+        self.assertIn("水面以下", draft)
+        self.assertIn("检查井内对管道进行检测", draft)
         self.assertNotRegex(draft, r"（\d")
+
+    async def test_definition_question_ignores_renamed_model_plan(self):
+        from app.agent.answers import TASK_CASES
+        from app.agent.workflow.research import Plan, WorkItem, plan_research
+
+        async def semantic(schema, instruction, payload):
+            if schema is Plan:
+                return Plan(
+                    tasks=[
+                        WorkItem(topic="CCTV检测官方术语定义", dimensions=["对象", "领域"]),
+                    ],
+                    site_selection=True,
+                )
+            return None
+
+        question = TASK_CASES[1][0]
+        with patch("app.agent.workflow.research.structured", side_effect=semantic):
+            planned = await plan_research(
+                {
+                    "original_query": question,
+                    "query": question,
+                    "intent": "retrieve",
+                    "task_id": "t",
+                    "resume_data": {},
+                }
+            )
+        self.assertEqual([t["topic"] for t in planned["tasks"]], ["CCTV", "QV", "声纳"])
+        self.assertEqual(planned["tasks"][0]["dimensions"], ["术语定义", "适用条件"])
+        self.assertFalse(planned["site_selection"])
 
     def test_sonar_depth_is_an_applicability_excerpt(self):
         from app.agent.workflow.research import direct_excerpt
@@ -367,3 +399,41 @@ class ExcerptTests(unittest.IsolatedAsyncioTestCase):
             "quote": "声纳检测时，管道内水深应大于 300mm。",
         }
         self.assertTrue(direct_excerpt("声纳", "适用条件", row))
+
+    async def test_chapter_quote_fills_a_dimension_the_model_skipped(self):
+        from app.agent.workflow.research import Findings, assess
+
+        task = {"topic": "人工下井", "dimensions": ["检测效率与安全风险"]}
+        row = {
+            "evidence_id": "e1",
+            "clause_no": "7.2.4",
+            "quote": "在管道内连续工作时间不得超过1h。遇障碍不得强行通过。",
+        }
+        with patch(
+            "app.agent.workflow.research.structured",
+            return_value=Findings(supported=[]),
+        ):
+            cells, verified = await assess(task, [row], "四种维度对比")
+        self.assertTrue(verified)
+        self.assertIn("不得超过1h", cells["检测效率与安全风险"]["quote"])
+
+    def test_site_plan_states_depth_and_method_limits(self):
+        from app.agent.workflow.research import site_plan
+
+        text = site_plan("某 DN800 混凝土污水管，管内水位约 60%，不具备停水降水条件。")
+        for fact in (
+            "480",
+            "20%",
+            "不宜大于管径的 1/2",
+            "50%",
+            "1200",
+            "300",
+            "检查井检查应在管道检测之前",
+            "流速",
+            "管段长度",
+            "埋没",
+            "中止",
+            "8 μs",
+            "电视检测",
+        ):
+            self.assertIn(fact, text)

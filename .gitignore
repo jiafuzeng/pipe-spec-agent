@@ -11,6 +11,8 @@ data/mcp/
 agentEval/last_report.json
 agentEval/progress.json
 agentEval/progress.json.tmp
+ragEval/progress.json
+ragEval/progress.json.tmp
 :memory:.ses
 .ruff_cache/
 

@@ -95,6 +95,45 @@ class GraphProtocolTests(unittest.TestCase):
             self.assertEqual(list((storage.data_root() / "artifacts").iterdir()), [])
             self.assertEqual(done[-1]["status"], "completed")
 
+    def test_unpublished_formula_asks_then_calculates_from_worksheet(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch.dict(
+                os.environ,
+                {"LANGGRAPH_DB": tmp + "/db", "MCP_DATA_DIR": tmp},
+            ),
+            patch("app.settings.CHAT_READY", False),
+        ):
+            os.environ.pop("RULE_FIXTURE", None)
+            (missing,) = self.exercise(
+                [TASK_CASES[8][0]], build_calculation(protocol)
+            )
+            asked, done = self.exercise(
+                [TASK_CASES[7][0], "F=6、E=6、T=0，按刚才那四个 K 画图。"],
+                build_calculation(protocol),
+            )
+        text = missing[-1]["text"]
+        self.assertEqual(missing[-1]["status"], "waiting_input", text)
+        for fact in ("不能计算", "不调用计算工具", "管径", "土质", "表8.3.4-1", "表8.3.4-2", "表8.3.4-3"):
+            self.assertIn(fact, text.replace(" ", ""))
+        self.assertFalse(any(e.get("tool") == "calculate_index" for e in missing))
+        self.assertFalse(any(e["type"] == "chart" for e in missing))
+        self.assertNotRegex(text, r"RI\s*[=＝为]\s*[1-9]")
+        self.assertEqual(asked[-1]["status"], "waiting_input", asked[-1]["text"])
+        self.assertIn("中心商业", asked[-1]["text"])
+        self.assertIn("交通干道", asked[-1]["text"])
+        self.assertIn("其他行车道路", asked[-1]["text"])
+        self.assertIn("所有其他区域", asked[-1]["text"])
+        self.assertNotRegex(asked[-1]["text"], r"RI\s*[=＝为]\s*[1-9]")
+        self.assertFalse(any(e["type"] == "chart" for e in asked))
+        self.assertEqual(done[-1]["status"], "completed", done[-1]["text"])
+        chart = next(e for e in done if e["type"] == "chart")
+        self.assertEqual(
+            [Decimal(y) for _, y in chart["points"]],
+            list(map(Decimal, ["4.5", "4.8", "5.1", "5.5"])),
+        )
+        self.assertIn("Ⅲ", done[-1]["text"])
+
     def test_question_nine_asks_then_plots_from_worksheet(self):
         with (
             TemporaryDirectory() as tmp,

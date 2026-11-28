@@ -267,13 +267,7 @@ def run_suite() -> dict:
                             "turns": [],
                         }
                     results.append(row)
-                    finished.append(
-                        {
-                            "id": row["id"],
-                            "title": row.get("title") or "",
-                            "passed": bool(row["passed"]),
-                        }
-                    )
+                    finished.append(row)
                     publish("running", index, case, "已完成")
         finally:
             if previous is None:

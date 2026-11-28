@@ -55,6 +55,49 @@ class RagEvalApiTests(unittest.TestCase):
             self.assertIn("导入并构建", response.json()["detail"])
             self.assertFalse(path.exists())
 
+    def test_run_publishes_each_finished_case(self):
+        app = FastAPI()
+        app.include_router(evaluations.router)
+        case = {"id": "RAG-01", "query": "编制目的"}
+        result = {
+            "id": "RAG-01",
+            "query": "编制目的",
+            "score": 100,
+            "evidence_score": 100,
+            "matches": [],
+            "top5": [],
+        }
+
+        def fake_build(*args, **kwargs):
+            note = kwargs.get("progress")
+            if note:
+                note("start", 1, 1, case, None)
+                note("done", 1, 1, case, result)
+            return {"mode": "production", "results": [result], "summary": {}}
+
+        with TemporaryDirectory() as tmp:
+            scores = Path(tmp) / "hybrid_scores.json"
+            progress = Path(tmp) / "progress.json"
+            with (
+                patch.object(evaluations, "_scores", return_value=scores),
+                patch.object(evaluations, "_rag_progress_path", return_value=progress),
+                patch("ragEval.retrieval.build_report", side_effect=fake_build),
+            ):
+                with TestClient(app) as client:
+                    started = client.post("/api/v1/evaluations/rag/runs")
+                    self.assertEqual(started.status_code, 200)
+                    self.assertTrue(started.json()["active"])
+                    thread = evaluations._rag_runner["thread"]
+                    self.assertIsNotNone(thread)
+                    thread.join(3)
+                    body = client.get("/api/v1/evaluations/rag/progress").json()
+                    report = client.get("/api/v1/evaluations/rag?mode=hybrid").json()
+        self.assertEqual(body["status"], "done")
+        self.assertFalse(body["active"])
+        self.assertEqual(body["finished"], [result])
+        self.assertEqual(report["results"], [result])
+        evaluations._rag_runner["thread"] = None
+
     def test_bm25_mode_is_rejected(self):
         app = FastAPI()
         app.include_router(evaluations.router)
