@@ -22,6 +22,7 @@ _VALIDATE_INSTRUCTION = f"""你是排水管道规程回答的定稿编辑。
 - 删掉草稿里跑题、附带、扩展的条目。
 - keep_evidence_ids 只留支撑这些问题的 evidence_id。
 - 草稿完全跑题且证据无用时，intro 写拒答短句，sections 为空。
+- 草稿里的条款号、表号、括号引用一律不带进 intro 和 sections；依据只通过 keep_evidence_ids 保留。
 """
 
 

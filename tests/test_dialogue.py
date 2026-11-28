@@ -118,7 +118,9 @@ class TurnTests(unittest.TestCase):
                 self.api.post(self.url, json={"message": "编制目的是什么？"}).text
             )
         self.assertEqual(events[-1]["citations"], ["p1"])
-        self.assertIn("1.0.1", events[-1]["text"])
+        self.assertIn("制定本规程", events[-1]["text"])
+        # 正文不写条款号，引用走 citations
+        self.assertNotIn("1.0.1", events[-1]["text"])
 
     def test_remote_timeout_uses_approved_lexical_retrieval(self):
         evidence = [

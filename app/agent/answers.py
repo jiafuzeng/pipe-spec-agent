@@ -169,14 +169,70 @@ def skip_intent_llm(query: str, hint: Intent) -> bool:
     return hint == "retrieve" and bool(_LOOKUP_LOCK.search(query or ""))
 
 
-def normalize_citations(text: str) -> str:
-    """将 [条款] / 【条款】 统一为 〔条款〕，再从正文去掉条款标记。"""
+# 条款引用记号：3.0.4、表8.3.4-2、式8.3.1-2（裸数字至少三段，避免误伤 0.8 这类数值）
+_CLAUSE_TOKEN = r"(?:(?:表|式)\s*\d+(?:\.\d+)+(?:-\d+)?|\d+\.\d+\.\d+(?:-\d+)?)"
+# 括号引用：（3.0.4）、（表 8.3.4-2）、式（8.3.1-2）、(4.1.1、4.1.2)，可带「见/依据」等引导词；
+# 「式」只在独立出现（前面不是汉字，如「公式」）时才视为引用的一部分
+_PAREN_CITE = re.compile(
+    r"(?:见|参见|详见|依据|(?<![\u4e00-\u9fff])式)?\s*"
+    r"[（(]\s*(?:第\s*)?" + _CLAUSE_TOKEN + r"(?:\s*[条款])?"
+    r"(?:\s*[、,，/]\s*(?:第\s*)?" + _CLAUSE_TOKEN + r"(?:\s*[条款])?)*"
+    r"\s*[）)]"
+)
+# 无括号的引用：第 3.0.4 条
+_BARE_CITE = re.compile(
+    r"(?:见|参见|详见|依据|按|根据)?\s*第\s*" + _CLAUSE_TOKEN + r"\s*[条款]"
+)
+# 无括号的表号 / 式号 / 条款号：表 8.3.4-2、式 8.1.4、按 8.1.4。追问缺参时须保留裸表号
+# （列出缺失项对应的条款或表号），因此只在定稿回答中去掉。
+_CITE_LEAD = r"(?:见|参见|详见|依据|按|根据)"
+_BARE_TABLE_CITE = re.compile(
+    r"(?:" + _CITE_LEAD + r")?\s*(?:表|式)\s*\d+\.\d+\.\d+(?:-\d+)?"
+    r"(?:\s*[、，,]\s*(?:表|式)?\s*\d+\.\d+\.\d+(?:-\d+)?)*"
+    r"|" + _CITE_LEAD + r"\s*\d+\.\d+\.\d+(?:-\d+)?"
+)
+_LEAD = re.compile(r"^(\s*(?:#+\s*|[-*]\s+|>\s*)*)((?:[，,、；;。]\s*)+)")
+_TAIL = re.compile(r"(?:[，,、；;]\s*)+$")
+
+
+def _tidy(text: str, pad: str = "") -> str:
+    """去掉删引用后行首、单元格首尾多出来的标点。"""
+    return _TAIL.sub("", _LEAD.sub(r"\1" + pad, text))
+
+
+def _tidy_line(line: str) -> str:
+    if "|" in line:
+        cells = line.split("|")
+        if len(cells) > 2:
+            return "|".join(_tidy(cell, " ") if cell.strip() else cell for cell in cells)
+    return _tidy(line)
+
+
+def normalize_citations(text: str, *, final: bool = True) -> str:
+    """清理回答正文里的条款引用；条款号只走 evidence / citations。
+
+    将 [条款] / 【条款】 统一为 〔条款〕 后去掉，并把 （3.0.4）、（表 8.3.4-2）、式（8.1.4）、
+    第 3.0.4 条这类引用一并从正文删掉，再收拾残留的标点。
+    final=False 用于追问缺参的消息：保留「依据 表 8.3.4-1」这类裸表号，其余同样清理。
+    """
     if not text:
         return text
     text = re.sub(r"\[(\d+\.\d+(?:\.\d+)?)\]", r"〔\1〕", text)
     text = re.sub(r"【(\d+\.\d+(?:\.\d+)?)】", r"〔\1〕", text)
-    # 正文不再展示条款号；引用走 evidence / citations
     text = re.sub(r"\s*〔[^〕]+〕", "", text)
+    # 正文不再展示条款号；括号 / 裸写的条款引用同样去掉，引用走 evidence / citations
+    text = _PAREN_CITE.sub("", text)
+    text = _BARE_CITE.sub("", text)
+    if final:
+        text = _BARE_TABLE_CITE.sub("", text)
+    text = "\n".join(_tidy_line(line) for line in text.splitlines())
+    text = re.sub(r"[（(]\s*[）)]", "", text)
+    text = re.sub(r"(?:见|参见|详见|依据|按|根据)(?=[，,：:；;])", "", text)
+    text = re.sub(r"[，,、；;]+(?=[。；：])", "", text)
+    text = re.sub(r"[，,]{2,}", "，", text)
+    text = re.sub(r"[、]{2,}", "、", text)
+    text = re.sub(r"([。；：])[，,、]", r"\1", text)
+    text = re.sub(r"([。；])[。；]", r"\1", text)
     text = re.sub(r"[ \t]{2,}", " ", text)
     return text.strip()
 

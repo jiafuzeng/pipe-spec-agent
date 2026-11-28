@@ -25,7 +25,9 @@ class BusinessGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["status"], "completed")
         for item in items:
             self.assertIn(item["quote"], events[-1]["text"])
-            self.assertIn(item["clause_no"], events[-1]["text"])
+            # 正文不写条款号，引用走 citations
+            self.assertNotIn(item["clause_no"], events[-1]["text"])
+            self.assertIn(item["evidence_id"], events[-1]["citations"])
 
     async def test_concurrent_search_progress_arrives_before_results(self):
         release = asyncio.Event()
@@ -173,7 +175,11 @@ class BusinessGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(first[-1]["status"], "waiting_input")
         self.assertEqual(first[-1]["task_id"], second[-1]["task_id"])
         self.assertEqual(second[-1]["status"], "completed")
-        self.assertIn("test-1", second[-1]["text"])
+        self.assertIn("site", second[-1]["citations"])
+        self.assertNotIn("test-1", second[-1]["text"])
+        # 硬编码的已知限制同样不带括号引用
+        self.assertIn("电视检测不应带水作业", second[-1]["text"])
+        self.assertNotRegex(second[-1]["text"], r"（(?:表)?\d+\.\d+\.\d+[^）]*）")
 
     async def test_unverified_semantic_citation_is_dropped(self):
         from app.agent.workflow.research import assess, Findings

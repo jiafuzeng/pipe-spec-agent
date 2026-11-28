@@ -688,7 +688,7 @@ def _counting_paragraph(metrics):
         return ""
     return (
         f"两处缺陷纵向净距 {gap} m。"
-        f"净距不大于 {overlap} m 时，按 8.1.4 在 {overlap} m 内分值叠加；"
+        f"净距不大于 {overlap} m 时，分值叠加；"
         f"大于 {overlap} m 且不大于 {near} m 的计入 n2，结构性缺陷影响系数 α = {alpha}；"
         f"大于 {near} m 的计入 n1。"
         f"本题 n1 = {n1}，n2 = {n2}。"

@@ -118,6 +118,50 @@ class SummaryTests(unittest.TestCase):
         self.assertEqual(normalize_citations("见[1.0.1]结论"), "见结论")
         self.assertEqual(normalize_citations("要点 〔1.0.2〕"), "要点")
 
+    def test_paren_citations_are_removed_from_body(self):
+        self.assertEqual(
+            normalize_citations("管龄不进入该式。管龄 30a 以上的管道，普查周期可相应缩短（3.0.4）。"),
+            "管龄不进入该式。管龄 30a 以上的管道，普查周期可相应缩短。",
+        )
+        self.assertEqual(
+            normalize_citations("电视检测不应带水作业，水位不大于 20%。（4.1.1）"),
+            "电视检测不应带水作业，水位不大于 20%。",
+        )
+        self.assertEqual(
+            normalize_citations("中止检测。（5.1.1、5.1.2）\n修复指数 RI = 0.7×F（8.3.4）。"),
+            "中止检测。\n修复指数 RI = 0.7×F。",
+        )
+        self.assertEqual(
+            normalize_citations("按第 3.0.4 条，普查周期可缩短。公式（8.3.4）如下，修复指数公式（8.3.4）为 RI。"),
+            "普查周期可缩短。公式如下，修复指数公式为 RI。",
+        )
+
+    def test_bare_table_refs_removed_only_in_final_answer(self):
+        table = "| K | 6 | （表8.3.4-1），题给 |\n| F | 5.5 | 式（8.3.1-2），Smax < S |"
+        self.assertEqual(
+            normalize_citations(table),
+            "| K | 6 | 题给 |\n| F | 5.5 | Smax < S |",
+        )
+        self.assertEqual(
+            normalize_citations("结构性缺陷等级 Ⅲ，表8.3.3-1。"),
+            "结构性缺陷等级 Ⅲ。",
+        )
+        # 追问缺参须列出缺失项对应的表号
+        self.assertEqual(
+            normalize_citations("- K（地区重要性参数）：题给。依据 表8.3.4-1", final=False),
+            "- K（地区重要性参数）：题给。依据 表8.3.4-1",
+        )
+
+    def test_numbers_and_headings_are_kept(self):
+        for kept in (
+            "### （1）S、Smax、F 与修复指数",
+            "管径不得小于 0.8m，充满度不得大于 50%（见 4.1）。",
+            "已知 F=6、K=0、E=3、T=0（题面土质 流砂，计算按 粉砂层）",
+            "S = (1/n)(ΣP_i1 + αΣP_i2)",
+        ):
+            with self.subTest(kept=kept):
+                self.assertEqual(normalize_citations(kept), kept)
+
     def test_empty_evidence(self):
         self.assertIsNone(grounded_summary([]))
         self.assertIn("无相关规定", REFUSAL)
