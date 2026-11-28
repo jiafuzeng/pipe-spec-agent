@@ -29,6 +29,22 @@ class BusinessGraphTests(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(item["clause_no"], events[-1]["text"])
             self.assertIn(item["evidence_id"], events[-1]["citations"])
 
+    async def test_cell_text_sorts_table_and_clause_numbers(self):
+        from app.agent.workflow.research import cell_text
+
+        cell = {
+            "evidence_id": "a",
+            "clause_no": "表 9.0.2-1",
+            "quote": "井盖埋没、盖框间隙。",
+            "extra": [
+                {"evidence_id": "b", "clause_no": "9.0.1", "quote": "检查井检查应在管道检测之前。"}
+            ],
+        }
+        row = {"cells": {"核心检查项目": cell}, "status": "succeeded"}
+        text = cell_text(row, "核心检查项目")
+        self.assertIn("井盖埋没", text)
+        self.assertIn("管道检测之前", text)
+
     async def test_concurrent_search_progress_arrives_before_results(self):
         release = asyncio.Event()
         started = set()
@@ -396,6 +412,48 @@ class ExcerptTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([t["topic"] for t in planned["tasks"]], ["CCTV", "QV", "声纳"])
         self.assertEqual(planned["tasks"][0]["dimensions"], ["术语定义", "适用条件"])
         self.assertFalse(planned["site_selection"])
+
+    async def test_manhole_items_are_written_out_instead_of_table_dump(self):
+        from app.agent.workflow.research import summarize
+
+        row = {
+            "id": "t-1",
+            "status": "succeeded",
+            "verified": True,
+            "cells": {
+                "依据": {
+                    "evidence_id": "e1",
+                    "clause_no": "表 9.0.2-1",
+                    "quote": (
+                        ">表 9.0.2-1 检查井检查的基本项目\n\n"
+                        "| |外部检查|内部检查|\n| --- |---|\n"
+                        "| 检查项目|井盖埋没|链条或锁具|"
+                    ),
+                }
+            },
+        }
+        state = {
+            "original_query": "检查井的核心检查项目有哪些",
+            "query": "检查井的核心检查项目有哪些",
+            "intent": "retrieve",
+            "task_id": "t",
+            "tasks": [
+                {
+                    "id": "t-1",
+                    "topic": "检查井的核心检查项目有哪些",
+                    "dimensions": ["依据"],
+                }
+            ],
+            "rows": [row],
+            "resume_data": {},
+        }
+        with patch("app.settings.CHAT_READY", False):
+            result = await summarize(state)
+        text = result["draft_answer"]
+        for fact in ("井盖埋没", "盖框间隙", "井壁渗漏"):
+            self.assertIn(fact, text)
+        self.assertNotIn("| ---", text)
+        self.assertNotIn("依据：", text)
 
     def test_sonar_depth_is_an_applicability_excerpt(self):
         from app.agent.workflow.research import direct_excerpt

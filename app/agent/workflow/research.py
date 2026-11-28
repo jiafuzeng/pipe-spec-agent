@@ -133,6 +133,17 @@ _MANHOLE_NOTE = (
     "检查井检查的基本项目包括外部检查的井盖埋没、盖框间隙，"
     "以及内部检查的井壁渗漏。雨水口检查另有专门的检查项目，不能代替检查井。"
 )
+# 表 9.0.2-1 的检查项目，供缺模型定稿时直接成文，避免把整张表原文塞进正文。
+_MANHOLE_ITEMS = (
+    "检查井检查的基本项目分外部检查和内部检查。"
+    "外部检查包括井盖埋没，井盖丢失，井盖破损，井框破损，盖框间隙，盖框高差，"
+    "盖框突出或凹陷，跳动和声响，周边路面破损、沉降，井盖标示错误，"
+    "道路上的井室盖是否为重型井盖，以及其他。"
+    "内部检查包括链条或锁具，爬梯松动、锈蚀或缺损，井壁泥垢，井壁裂缝，井壁渗漏，"
+    "抹面脱落，管口孔洞，流槽破损，井底积泥、杂物，水流不畅，浮渣，以及其他。"
+    "雨水口检查另有专门项目，不能代替检查井。"
+)
+_MANHOLE_TOPIC = re.compile(r"核心检查项目|基本项目|基本内容|检查项目")
 
 
 OVERVIEW_CLAUSES = {
@@ -475,10 +486,13 @@ def cell_parts(cell):
 
 
 def _clause_key(item):
-    pieces = []
-    for piece in str(item.get("clause_no") or "").removeprefix("表").split("."):
-        pieces.append(int(piece) if piece.isdigit() else piece)
-    return pieces
+    """条款 / 表号排序键：统一成整数序列，无法解析的片段排到后面。"""
+    text = re.sub(r"\s+", "", str(item.get("clause_no") or "")).removeprefix("表")
+    numbers = [
+        int(piece) if piece.isdigit() else 10**6
+        for piece in re.split(r"[.\-]", text.removeprefix("式"))
+    ]
+    return numbers, text
 
 
 def cell_text(row, dim):
@@ -494,6 +508,14 @@ def cell_text(row, dim):
     if row["status"] == "failed":
         return "检索失败，未能核对。"
     return REFUSAL
+
+
+def cell_display(task, row, dim):
+    """单题作答：检查井检查项目用成文清单，避免整表原文进正文。"""
+    cell = row["cells"].get(dim)
+    if cell and "检查井" in task["topic"] and _MANHOLE_TOPIC.search(task["topic"]):
+        return _MANHOLE_ITEMS
+    return cell_text(row, dim)
 
 
 def difference_paragraph(state, by_id):
@@ -626,7 +648,12 @@ async def summarize(state):
             )
         else:
             lines.append("### " + task["topic"])
-            lines.extend(d + "：" + cell_text(row, d) for d in task["dimensions"])
+            lines.extend(
+                cell_display(task, row, d)
+                if d == "依据"
+                else d + "：" + cell_display(task, row, d)
+                for d in task["dimensions"]
+            )
     note = difference_paragraph(state, by_id)
     if note:
         lines.extend(["", note])
