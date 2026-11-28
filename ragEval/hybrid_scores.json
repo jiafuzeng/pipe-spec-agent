@@ -2881,7 +2881,7 @@
           "retrieval_sources": [
             "vector"
           ],
-          "reranker_score": 0.5383120304203204
+          "reranker_score": 0.5383120102023338
         },
         {
           "id": "22dd06fd8d13f2921d4e4beba07c076effc1494ab39e753cab2aef51922bb096",

@@ -4,7 +4,7 @@ import re
 from uuid import uuid4
 
 from app.agent.answers import classify_turn, skip_intent_llm
-from app.agent.language import match_pending, recognize_intent
+from app.agent.language import chitchat_reply, match_pending, recognize_intent
 from app.agent.prompts import CHITCHAT_REPLY, INTENT_LABEL
 from app.agent.state import PendingTask, State
 from app.agent.tools import emit
@@ -77,7 +77,7 @@ async def node_recognize(state: State):
     return dict(intent=intent, route="dispatch")
 
 
-def node_dispatch(state: State):
+async def node_dispatch(state: State):
     if "intent" not in state:
         raise KeyError("intent")
     if "task_id" not in state:
@@ -86,7 +86,8 @@ def node_dispatch(state: State):
     emit("plan_step", dict(text=f"进入{INTENT_LABEL[intent]}", intent=intent,
                            task_id=state["task_id"]))
     if intent == "chitchat":
-        return dict(route="publish", draft_answer=CHITCHAT_REPLY)
+        reply = await chitchat_reply(state["query"])
+        return dict(route="publish", draft_answer=reply or CHITCHAT_REPLY)
     return dict(route=intent)
 
 

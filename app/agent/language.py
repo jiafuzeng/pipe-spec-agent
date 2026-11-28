@@ -6,7 +6,7 @@ from langchain_openai import ChatOpenAI
 from pydantic import BaseModel, Field, SecretStr
 
 from app import settings
-from app.agent.prompts import INTENT_LABEL, INTENT_PROMPT
+from app.agent.prompts import CHITCHAT_PROMPT, INTENT_LABEL, INTENT_PROMPT
 from log import chat_callbacks, trace
 
 # 全局意图（规则初判 + LLM 共用）
@@ -54,6 +54,21 @@ def _chat() -> ChatOpenAI:
         max_retries=0,
         callbacks=chat_callbacks(),
     )
+
+
+async def chitchat_reply(query: str) -> str | None:
+    """生成自然的闲聊回复；模型不可用或失败时返回 None，由调用方走固定话术。"""
+    if not settings.CHAT_READY:
+        return None
+    try:
+        result = await _chat().ainvoke(
+            [("system", CHITCHAT_PROMPT), ("human", query)]
+        )
+        text = str(getattr(result, "content", result) or "").strip()
+        return text or None
+    except Exception as exc:
+        trace("chitchat.error", error=type(exc).__name__)
+        return None
 
 
 async def recognize_intent(query: str, hint: Intent | None = None) -> Intent | None:

@@ -1,11 +1,42 @@
 import unittest
+from unittest.mock import AsyncMock, patch
 
 from langgraph.checkpoint.memory import InMemorySaver
 
 from app.agent.graph import compile_graph
+from app.agent.prompts import CHITCHAT_REPLY
 
 
 class MainGraphTests(unittest.IsolatedAsyncioTestCase):
+    async def test_chitchat_replies_conversationally(self):
+        async def turn():
+            return [
+                e
+                async for e in compile_graph().astream(
+                    {"query": "你好", "subject_id": "A"}, stream_mode="custom"
+                )
+            ]
+
+        with patch(
+            "app.agent.workflow.main_graph_nodes.chitchat_reply",
+            AsyncMock(return_value="在的，想看哪段规程？"),
+        ):
+            finals = [
+                e for e in await turn()
+                if e.get("type") == "answer" and not e.get("partial")
+            ]
+        self.assertEqual(finals[-1]["text"], "在的，想看哪段规程？")
+
+        with patch(
+            "app.agent.workflow.main_graph_nodes.chitchat_reply",
+            AsyncMock(return_value=None),
+        ):
+            finals = [
+                e for e in await turn()
+                if e.get("type") == "answer" and not e.get("partial")
+            ]
+        self.assertEqual(finals[-1]["text"], CHITCHAT_REPLY)
+
     async def test_wait_is_scoped_and_resumes_original_task(self):
         calls = []
 
