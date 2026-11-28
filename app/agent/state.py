@@ -1,14 +1,30 @@
-"""LangGraph 图状态。"""
+"""主图状态。pending 跨轮保存，其他执行字段在入口初始化。"""
 
-from typing import Required, TypedDict
+from typing import Literal, Required, TypedDict
 
 from app.agent.language import Intent
 
 
-class State(TypedDict, total=False):
-    """图状态：原问、改写检索问、草稿回答、意图与证据。"""
+Outcome = Literal["completed", "partial", "blocked", "waiting_input"]
 
+
+class PendingTask(TypedDict):
+    subject_id: str
+    intent: Intent
+    original_query: str
+    question: str
+    resume_data: dict
+
+
+class State(TypedDict, total=False):
     query: Required[str]
+    subject_id: str
+    task_id: str
+    original_query: str
+    confirmed: dict[str, dict]
+    pending: dict[str, PendingTask]
+    resume_data: dict
+    outcome: Outcome
     search_query: str
     intent: Intent
     draft_answer: str
@@ -17,5 +33,6 @@ class State(TypedDict, total=False):
 
 
 def route(state: State) -> str:
-    """条件边：按 state.route 跳转，缺省结束。"""
-    return state.get("route") or "end"
+    if "route" not in state:
+        raise KeyError("route")
+    return state["route"]

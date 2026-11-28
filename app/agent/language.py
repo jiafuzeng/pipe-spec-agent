@@ -58,6 +58,8 @@ def _chat() -> ChatOpenAI:
 
 async def recognize_intent(query: str, hint: Intent | None = None) -> Intent | None:
     """用 LLM 判定意图；失败时返回 None。"""
+    if not settings.CHAT_READY:
+        return None
     hint_line = ""
     if hint:
         hint_line = (
@@ -103,3 +105,23 @@ async def rewrite_query(query: str, intent: Intent) -> str | None:
     except Exception as exc:
         trace("rewrite.error", error=type(exc).__name__)
         return None
+
+
+class TurnTarget(BaseModel):
+    target: str = Field(description="待办任务的完整 ID，或 new、ambiguous")
+
+
+async def match_pending(query: str, candidates: dict) -> str:
+    """根据待办原问与追问识别补充消息。调用失败时保留所有待办。"""
+    if not settings.CHAT_READY:
+        return "ambiguous"
+    try:
+        result = await _chat().with_structured_output(TurnTarget).ainvoke([
+            ("system", "判断消息用途。新问题返回 new；补充或修正返回对应任务 ID；指代不清返回 ambiguous。"),
+            ("human", f"待办及其追问：{candidates}\n当前消息：{query}"),
+        ])
+        target = TurnTarget.model_validate(result).target
+        return target if target in candidates or target == "new" else "ambiguous"
+    except Exception as exc:
+        trace("pending.match.error", error=type(exc).__name__)
+        return "ambiguous"

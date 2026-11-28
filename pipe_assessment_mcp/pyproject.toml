@@ -6,7 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "pipe-assessment-mcp"
 version = "0.1.0"
 requires-python = ">=3.11"
-dependencies = ["mcp==1.28.1", "python-dotenv", "matplotlib"]
+dependencies = ["mcp==1.28.1", "python-dotenv"]
 
 [project.scripts]
 pipe-assessment-mcp = "pipe_assessment_mcp.server:main"

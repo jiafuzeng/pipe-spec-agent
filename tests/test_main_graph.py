@@ -1,0 +1,51 @@
+import unittest
+
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.agent.graph import compile_graph
+
+
+class MainGraphTests(unittest.IsolatedAsyncioTestCase):
+    async def test_wait_is_scoped_and_resumes_original_task(self):
+        calls = []
+
+        async def compute(state):
+            calls.append((state["original_query"], state["resume_data"], state["query"]))
+            if not state["resume_data"]:
+                return dict(outcome="waiting_input", draft_answer="请补充长度", resume_data={"stage": "length"})
+            return dict(outcome="completed", draft_answer="参数已接收")
+
+        graph = compile_graph(InMemorySaver(), branches={"compute": compute})
+        config = {"configurable": {"thread_id": "test"}}
+
+        async def turn(query, subject):
+            events = [e async for e in graph.astream(
+                {"query": query, "subject_id": subject}, config, stream_mode="custom"
+            )]
+            finals = [e for e in events if e.get("type") == "answer" and not e.get("partial")]
+            self.assertEqual(len(finals), 1)
+            return finals[0]
+
+        question = "帮我算一下这条管道的修复指数 RI。"
+        first = await turn(question, "A")
+        self.assertEqual(first["status"], "waiting_input")
+        await turn("你好", "A")
+        second = await turn(question, "B")
+        self.assertNotEqual(first["task_id"], second["task_id"])
+        final = await turn("补充：长度80米", "A")
+        self.assertEqual(final["task_id"], first["task_id"])
+        self.assertEqual(calls[-1], (question, {"stage": "length"}, "补充：长度80米"))
+        state = (await graph.aget_state(config)).values
+        self.assertEqual(set(state["pending"]), {second["task_id"]})
+
+    async def test_comparison_diagram_uses_compare_and_publishes_once(self):
+        async def compare(state):
+            return dict(draft_answer="比较结果", outcome="partial")
+
+        graph = compile_graph(branches={"compare": compare})
+        events = [e async for e in graph.astream(
+            {"query": "比较 CCTV 和 QV，画成图。"}, stream_mode="custom"
+        )]
+        self.assertEqual(events[-1]["status"], "partial")
+        self.assertEqual(events[-1]["text"], "比较结果")
+        self.assertEqual(sum(e["type"] == "answer" for e in events), 1)

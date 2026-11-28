@@ -5,6 +5,7 @@ import { ImportPage } from "./Knowledge.jsx";
 import { RagEval } from "./RagEval.jsx";
 import { AgentEval } from "./AgentEval.jsx";
 import { FlowPage } from "./FlowPage.jsx";
+import "katex/dist/katex.min.css";
 import "./style.css";
 const pages = {
   chat: "规程问答",

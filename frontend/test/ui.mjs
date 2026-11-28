@@ -48,14 +48,14 @@ window.fetch = async (url, opts = {}) => {
     return Response.json([
       { profile_id: "ollama:bge-m3", available: modelAvailable, dimension: 1024, health_status: "请检查 Ollama 服务" },
     ]);
-  if (url === "/api/v1/sessions") return Response.json({ session_id: "trial" });
+  if (url === "/api/v1/sessions") return Response.json(opts.method === "POST" ? { session_id: "trial" } : []);
   if (url === "/api/v1/sessions/trial") return Response.json({subjects: {}, messages: []});
   if (url.endsWith("/turns")) {
     const body = JSON.parse(opts.body);
     assert.equal(body.subject_id, "default");
     messages.push(body.message);
     return new Response(
-      'event: plan_step\ndata: {"text":"检索条款"}\n\nevent: answer\ndata: {"text":"测试回答"}\n\n',
+      'event: plan_step\ndata: {"text":"检索条款"}\n\nevent: evidence\ndata: {"clause_no":"2.1.2","quote":"2.1.2 声纳检测 sonar inspection  \\n\\n定义原文。"}\n\nevent: chart\ndata: {"chart_type":"line","x_axis":"K","y_axis":"RI","points":[[0,4.5],[3,4.8]]}\n\nevent: chart\ndata: {"chart_type":"selection","entries":[{"topic":"条件A","dimension":"方案","text":"选择B"}]}\n\nevent: chart\ndata: {"chart_type":"table","entries":[{"topic":"测试","dimension":"测试维度","text":"<原文>"}]}\n\nevent: answer\ndata: {"text":"测试回答\\n2.1.2 声纳检测 sonar inspection \\n\\n定义原文。（2.1.2）\\n| 方法 | 条款 |\\n| --- | --- |\\n| CCTV | 4.1.1 |","format":"markdown","blocks":[{"type":"markdown","text":"测试回答\\n2.1.2 声纳检测 sonar inspection \\n\\n定义原文。（2.1.2）"},{"type":"table","columns":["方法","条款"],"rows":[["CCTV","4.1.1"]]}]}\n\n',
     );
   }
   if (opts.method === "DELETE" && url.includes("/documents/")) {
@@ -112,6 +112,15 @@ doc.querySelector(".composer .primary").click();
 for (let i = 0; i < 40 && !doc.querySelector(".reply"); i++) await tick();
 assert.equal(messages.length, 1);
 assert.match(doc.querySelector(".reply").textContent, /测试回答/);
+assert.doesNotMatch(doc.querySelector(".reply").textContent, /（2\.1\.2）/);
+assert.match(doc.querySelector(".citation").textContent, /2\.1\.2/);
+assert.equal(doc.querySelector(".answer-table-scroll th[scope=col]").textContent, "方法");
+assert.equal(doc.querySelector(".reply td").textContent, "CCTV");
+assert.equal(doc.querySelectorAll(".answer-chart svg circle").length, 2);
+assert.match(doc.querySelector(".selection-chart").textContent, /条件A→选择B/);
+assert.match(doc.querySelector(".turn").textContent, /<原文>/);
+assert.equal(doc.querySelector(".turn img"), null);
+if (!doc.querySelector(".think-body")) { doc.querySelector(".think-label").click(); await tick(); }
 assert.match(doc.querySelector(".think").textContent, /检索条款/);
 window.location.hash = "import";
 window.dispatchEvent(new window.Event("hashchange"));

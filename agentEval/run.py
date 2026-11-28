@@ -91,7 +91,7 @@ def count_tools(events: list[dict]) -> dict[str, int]:
     return counts
 
 
-def score_turn(expect: dict, events: list[dict], prior_run_id: str | None) -> list[str]:
+def score_turn(expect: dict, events: list[dict], prior_run_id: str | None, prior_task_id: str | None = None) -> list[str]:
     failures = []
     action = infer_action(events)
     if expect.get("action") and action != expect["action"]:
@@ -206,6 +206,10 @@ def score_turn(expect: dict, events: list[dict], prior_run_id: str | None) -> li
         ):
             failures.append("chart or expected points missing")
 
+    if expect.get("same_task_continues") and prior_task_id:
+        if not any(e.get("task_id") == prior_task_id for e in events if e.get("type") == "answer"):
+            failures.append("待办任务 ID 未延续")
+
     if expect.get("same_run_continues") and prior_run_id and events:
         if events[0].get("run_id") != prior_run_id:
             failures.append("run_id did not continue")
@@ -255,7 +259,7 @@ def observe_turn(turn, events, failures, action, rule_mode, versions):
     charts = [
         {
             "points": len((e.get("output") or {}).get("points") or []),
-            "resource_id": (e.get("output") or {}).get("resource_id"),
+            "chart_type": (e.get("output") or {}).get("chart_type"),
         }
         for e in events
         if e.get("tool") == "plot_curve" and e.get("status") == "succeeded"
@@ -388,7 +392,16 @@ def run_suite(suite: str = "ci") -> dict:
     with TemporaryDirectory() as tmp, patch.dict(
         os.environ, {"MCP_DATA_DIR": tmp, "LANGGRAPH_DB": str(Path(tmp) / "lg.sqlite")}
     ), patch("app.settings.LANGGRAPH_DB", Path(tmp) / "lg.sqlite"):
-        with TestClient(create_app()) as client:
+        from agentEval.fixture_tools import call_tool
+        from app.agent.workflow.index_calculation import build_calculation
+        from app.agent.workflow.runtime import run_branch
+
+        calc = build_calculation(call_tool, allow_fixture=True)
+
+        async def evaluate_compute(state):
+            return await run_branch(calc, state)
+
+        with patch("app.settings.CHAT_READY", False), TestClient(create_app(branches={"compute": evaluate_compute})) as client:
             return evaluate_cases(cases, client)
 
 
@@ -416,6 +429,7 @@ def evaluate_cases(cases, client):
                 sid = client.post("/api/v1/sessions").json()["session_id"]
                 turn_results = []
                 prior_run_id = None
+                prior_task_id = None
                 case_pass = True
                 subject = (case.get("precondition") or {}).get("subject_id", "default")
                 for index, turn in enumerate(case.get("turns") or []):
@@ -423,7 +437,7 @@ def evaluate_cases(cases, client):
                     response = client.post(f"/api/v1/sessions/{sid}/turns", json=body)
                     events = parse_sse(response.text)
                     failures = score_turn(
-                        turn.get("expect") or {}, events, prior_run_id
+                        turn.get("expect") or {}, events, prior_run_id, prior_task_id
                     )
                     if (turn.get("expect") or {}).get(
                         "idempotent_retry_same_result_id"
@@ -447,6 +461,7 @@ def evaluate_cases(cases, client):
 
                     if events:
                         prior_run_id = events[0].get("run_id")
+                        prior_task_id = events[-1].get("task_id")
                     versions = sorted(
                         {
                             e["output"]["rule_version"]

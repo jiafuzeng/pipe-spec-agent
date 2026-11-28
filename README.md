@@ -13,12 +13,12 @@ python3.11 -m venv .venv
 .venv/bin/pipe-assessment-mcp
 ```
 
-计算 MCP 独立进程：只提供 Schema / 查分 / RI·MI / 绘图，**不含**条文检索。检索在 API 进程内完成；MCP 离线时导入与条文问答仍可用。
+计算 MCP 独立进程：提供 Schema、查分、RI·MI 和结构化图表数据，**不含**条文检索。检索在 API 进程内完成；MCP 离线时导入与条文问答仍可用。
 
 另开两个终端，分别运行 API 和前端：
 
 ```sh
-.venv/bin/uvicorn main:app --port 8000 --workers 1
+.venv/bin/uvicorn main:app --port 8000 --reload --reload-dir app
 ```
 
 ```sh
@@ -75,8 +75,8 @@ manifest 输出原文和解析产物哈希、52 页 DocMind 来源清单、章�
 
 ## 工程入口与验证
 
-HTTP 路由位于 `app/server/routes/`，对话执行图位于 `app/agent/workflow.py`，管段状态与事件存储位于 `app/agent/store.py`。知识库注册与文档来源位于 `app/knowledge/`，切片、召回和重排位于 `app/rag/`。后端通过 `app/integrations/mcp_client.py` 调用独立计算服务、代读图表。
+HTTP 路由位于 `app/server/routes/`，主图在 `app/agent/graph.py` 装配，主图节点和各业务分支位于 `app/agent/workflow/`，管段状态与事件存储位于 `app/agent/store.py`。知识库注册与文档来源位于 `app/knowledge/`，切片、召回和重排位于 `app/rag/`。后端通过 `app/integrations/mcp_client.py` 调用独立计算服务、代读图表。
 
-单独部署 MCP 可在其目录执行 `pip install .` 后运行 `pipe-assessment-mcp`，或用该目录作为 Docker 构建上下文。外部计算服务的地址通过后端 `MCP_URL` 指定。只启动问答应用和前端时执行 `docker compose up --build`。备份时还需保存 Agent 的 SQLite 文件和 MCP 自己的结果、图表目录。
+单独部署 MCP 可在其目录执行 `pip install .` 后运行 `pipe-assessment-mcp`，或用该目录作为 Docker 构建上下文。外部计算服务的地址通过后端 `MCP_URL` 指定。只启动问答应用和前端时执行 `docker compose up --build`。备份时还需保存 Agent 的 SQLite 文件和 MCP 自己的结果目录。表格、指标曲线和选型图均由前端渲染，历史图片仍可通过原资源接口读取。
 
 执行 `.venv/bin/python -m agentEval --suite all` 验证共同执行入口。评测使用受控条款和临时数据库。每轮报告列出规则来源和版本，可通过 `GET /api/v1/evaluations/agent` 读取。生产计算仍依赖经双人审核的规则包。设置 `AGENT_MODEL_ENABLED=0` 可禁用模型辅助意图和槽位抽取，证据复核单独由 `EVIDENCE_LLM_VERIFY` 控制。

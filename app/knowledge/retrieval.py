@@ -122,7 +122,7 @@ def search_clauses(query: str, top_k: int = 5) -> dict:
     return {"evidence": search(root, registry, query, max(1, min(top_k, 20)))}
 
 
-def search_indexes(root, indexes, query, limit, *, review_status):
+def search_indexes(root, indexes, query, limit, *, review_status, lexical_only=False):
     from rank_bm25 import BM25Okapi
 
     candidates = {}
@@ -144,12 +144,12 @@ def search_indexes(root, indexes, query, limit, *, review_status):
             )
 
         with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(semantic)
+            future = None if lexical_only else pool.submit(semantic)
             corpus = collection.get(where={"review_status": review_status})
             scores = BM25Okapi([terms(t) for t in corpus["documents"]]).get_scores(
                 lexical_query_terms(query)
             )
-            hits = future.result()
+            hits = future.result() if future else {"ids":[[]], "distances":[[]]}
         vector = dict(zip(hits["ids"][0], hits["distances"][0]))
         best = set(
             sorted(range(len(scores)), key=scores.__getitem__, reverse=True)[:20]
@@ -194,6 +194,9 @@ def search_indexes(root, indexes, query, limit, *, review_status):
                     job_id=row["id"],
                 )
     results = list(candidates.values())
+    if lexical_only:
+        return sorted((r for r in results if r["exact"] or r["bm25_score"] > 0),
+                      key=lambda r: (r["exact"], r["bm25_score"]), reverse=True)[:limit]
     if results:
         scores = reranker().predict([(query, r["quote"]) for r in results])
         for r, score in zip(results, scores):
@@ -201,3 +204,11 @@ def search_indexes(root, indexes, query, limit, *, review_status):
     return sorted(
         results, key=lambda r: (r["exact"], r["reranker_score"]), reverse=True
     )[:limit]
+
+def search_approved_lexical(query, limit=5):
+    """外部召回不可用时仅搜索注册表选中的已审核正文。"""
+    from app.knowledge.registry import Registry, knowledge_root
+
+    root = knowledge_root()
+    return search_indexes(root, Registry(root).active(), query, limit,
+                          review_status="approved", lexical_only=True)

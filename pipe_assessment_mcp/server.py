@@ -4,9 +4,7 @@ from __future__ import annotations
 
 import re
 import csv
-import hashlib
 import io
-import json
 import os
 
 from dotenv import load_dotenv
@@ -14,7 +12,15 @@ from mcp.server.fastmcp import FastMCP
 
 from pipe_assessment_mcp import storage
 from pipe_assessment_mcp.defects import InputError, resolve_inputs
-from pipe_assessment_mcp.domain import evaluate, missing_fields, result_id, rulebook
+from pipe_assessment_mcp.domain import (
+    evaluate,
+    missing_fields,
+    result_id,
+    rulebook,
+    substitution_text,
+    sweep_reading,
+    worksheet,
+)
 
 load_dotenv()
 
@@ -49,6 +55,8 @@ async def artifact(request):
     if not re.fullmatch(r"[0-9a-f]{64}", resource_id):
         return Response(status_code=404)
     path = storage.artifact_path(resource_id)
+    if path.with_suffix(".svg").is_file():
+        return FileResponse(path.with_suffix(".svg"), media_type="image/svg+xml")
     return (
         FileResponse(path, media_type="image/png")
         if path.is_file()
@@ -56,30 +64,46 @@ async def artifact(request):
     )
 
 
+def _schema_payload(rule, calculation_type, mode, status):
+    paired = rule.get("paired_defect_rules") or {}
+    return dict(
+        calculation_type=calculation_type,
+        status=status,
+        fields=rule["fields"],
+        formula=rule.get("formula"),
+        rule_version=rule["version"],
+        evidence=rule.get("evidence", []),
+        rule_mode=mode,
+        alternate_inputs=(
+            {
+                "grades": paired["grades"],
+                "soil_columns": list(paired["soils"]),
+                "soil_values": paired.get("soils") or {},
+                "answer_basis": paired.get("answer_basis") or [],
+            }
+            if calculation_type == "RI" and not rule.get("fixture_only") and paired
+            else {}
+        ),
+    )
+
+
 @server.tool()
 def get_calculation_schema(
-    calculation_type: str, rule_version: str | None = None
+    calculation_type: str,
+    rule_version: str | None = None,
+    include_worksheet: bool = False,
 ) -> dict:
     rule = rulebook(calculation_type, rule_version)
     if rule:
-        return dict(
-            calculation_type=calculation_type,
-            status="approved",
-            fields=rule["fields"],
-            rule_version=rule["version"],
-            evidence=rule.get("evidence", []),
-            rule_mode="fixture" if rule.get("fixture_only") else "published",
-            alternate_inputs=(
-                {
-                    "grades": rule["paired_defect_rules"]["grades"],
-                    "soil_columns": list(rule["paired_defect_rules"]["soils"]),
-                }
-                if calculation_type == "RI"
-                and not rule.get("fixture_only")
-                and rule.get("paired_defect_rules")
-                else {}
-            ),
+        return _schema_payload(
+            rule,
+            calculation_type,
+            "fixture" if rule.get("fixture_only") else "published",
+            "approved",
         )
+    draft = worksheet(calculation_type, rule_version) if include_worksheet else None
+    if draft and draft.get("fields"):
+        return _schema_payload(draft, calculation_type, "worksheet", "worksheet")
     return dict(
         calculation_type=calculation_type,
         status="pending_review",
@@ -90,7 +114,9 @@ def get_calculation_schema(
 
 @server.tool()
 def lookup_defect_score(defect: str, grade: int, rule_version: str) -> dict:
-    rule = rulebook("defect_score", rule_version)
+    rule = rulebook("defect_score", rule_version) or worksheet(
+        "defect_score", rule_version
+    )
     if not rule:
         return {"error": "RULE_NOT_PUBLISHED"}
     rows = [r for r in rule["rows"] if r["defect"] == defect and r["grade"] == grade]
@@ -103,7 +129,9 @@ def lookup_defect_score(defect: str, grade: int, rule_version: str) -> dict:
 def calculate_index(
     calculation_type: str, rule_version: str, parameters: dict, idempotency_key: str
 ) -> dict:
-    rule = rulebook(calculation_type, rule_version)
+    rule = rulebook(calculation_type, rule_version) or worksheet(
+        calculation_type, rule_version
+    )
     if not rule or calculation_type not in {"RI", "MI"}:
         return {"error": "RULE_NOT_PUBLISHED"}
     raw = parameters
@@ -146,11 +174,17 @@ def calculate_index(
             for name, value in result["contributions"].items()
         ],
         recommendation=result["advice"],
+        substitution=substitution_text(
+            rule, parameters, result["contributions"], result["value"]
+        ),
     )
     digest = result_id(result)
     conflict = storage.save_result(idempotency_key, digest, result)
     if conflict:
-        return {"error": conflict}
+        return {
+            "error": conflict,
+            "message": "同一计算请求已保存过结果，且与本次数值不一致。",
+        }
     return result | {"result_id": digest}
 
 
@@ -163,13 +197,12 @@ def plot_curve(
     fixed_parameters_summary: str | None = None,
     rule_version: str | None = None,
 ) -> dict:
-    """Draw from stored results. Prefer x_axis; `axis` kept as transitional alias."""
+    """Prepare curve data from stored results. Prefer x_axis; `axis` kept as transitional alias."""
     independent = x_axis or axis
     if independent not in {"T", "K"} or not 2 <= len(result_ids) <= 100:
         return {"error": "INVALID_PARAMETER"}
     if axis and x_axis and axis != x_axis:
         return {"error": "INVALID_PARAMETER"}
-    from matplotlib.figure import Figure
 
     rows = storage.load_results_by_digest(result_ids)
     if rows is None:
@@ -193,30 +226,10 @@ def plot_curve(
     ):
         return {"error": "INCONSISTENT_POINTS"}
     points = [(r["parameters"][independent], r["value"]) for r in rows]
-    fig = Figure(figsize=(6, 3.5), layout="constrained")
-    ax = fig.subplots()
-    ax.plot([float(x) for x, _ in points], [float(y) for _, y in points], marker="o")
-    ax.set(xlabel=independent, ylabel=dependent)
-    png = io.BytesIO()
-    fig.savefig(png, format="png")
-    png_bytes = png.getvalue()
-    resource_id = hashlib.sha256(
-        json.dumps(
-            {"result_ids": result_ids, "x_axis": independent, "points": points},
-            sort_keys=True,
-            ensure_ascii=False,
-        ).encode()
-    ).hexdigest()
-    import tempfile
-
-    path = storage.artifact_path(resource_id)
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
-        temp.write(png_bytes)
-    os.replace(temp.name, path)
     output = io.StringIO()
     csv.writer(output).writerows([(independent, dependent), *points])
     payload = dict(
-        resource_id=resource_id,
+        chart_type="line",
         points=points,
         result_ids=result_ids,
         x_axis=independent,
@@ -226,7 +239,28 @@ def plot_curve(
     )
     if fixed_parameters_summary:
         payload["fixed_parameters_summary"] = fixed_parameters_summary
+    version = rule_version or first.get("rule_version")
+    try:
+        rule = rulebook(dependent, version) or worksheet(dependent, version)
+    except ValueError:
+        rule = None
+    reading = sweep_reading(rule, independent, rows) if rule else {}
+    if reading.get("guides"):
+        payload["guides"] = reading["guides"]
+    if reading:
+        payload["reading"] = {key: value for key, value in reading.items() if key != "guides"}
     return payload
+
+
+@server.tool()
+def plot_comparison(entries: list[dict], layout: str = "table") -> dict:
+    """Validate comparison data for the frontend renderer."""
+    if layout not in {"table", "selection"} or not 1 <= len(entries) <= 144:
+        return {"error": "INVALID_PARAMETER"}
+    fields = ("topic", "dimension", "text")
+    if any(not isinstance(entry.get(k), str) for entry in entries for k in fields):
+        return {"error": "INVALID_PARAMETER"}
+    return {"chart_type": layout, "entries": [{k: entry[k] for k in fields} for entry in entries]}
 
 
 def main() -> None:

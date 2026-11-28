@@ -102,16 +102,8 @@ class ApplicationTests(unittest.TestCase):
                 )
                 chart = next(e for e in events if e["type"] == "chart")
                 self.assertNotIn("png_base64", json.dumps(events))
-                png = "/artifacts/" + chart["resource_id"]
-                transport = httpx.ASGITransport(app=server.streamable_http_app())
-                factory = httpx.AsyncClient
-                with patch(
-                    "httpx.AsyncClient",
-                    side_effect=lambda **kw: factory(transport=transport, **kw),
-                ):
-                    image = api.get("/api/v1" + png)
-                self.assertEqual(image.status_code, 200)
-                self.assertTrue(image.content.startswith(b"\x89PNG"))
+                self.assertEqual(chart["chart_type"], "line")
+                self.assertNotIn("resource_id", chart)
                 other = parse_sse(
                     api.post(url, json={"subject_id": "B", "message": "计算 RI"}).text
                 )

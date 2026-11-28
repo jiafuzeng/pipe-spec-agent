@@ -1,18 +1,16 @@
 <!--
 Sync Impact Report
-- Version change: 1.0.0 → 1.1.0
+- Version change: 1.1.0 → 1.2.0
 - Modified principles:
-  I. 唯一知识源 → I. 唯一知识源（正式问答仅使用已审核正文）
-  IV. 双交付物边界 → IV. 双交付物边界（写明 MCP 独立部署）
+  I. 唯一知识源（等同关系不得写入规则；答卷可引用已列出的工作取值）
 - Added sections: none
 - Removed sections: none
-- Expanded sections: 开发流程（计划、任务、回归、验收记录）；
-  Governance（保留批准日，修订须写原因和影响范围）
+- Expanded sections: 唯一知识源
 - Follow-up TODOs: none
-- Reason: 对照 specs/01-governance/constitution.md 与五条长期原则，
-  把尚未可检查的约束写入章程。
-- Impact: 未审核文本不得进入正式问答；功能完成必须有回归和验收记录；
-  章程修订必须说明原因和影响范围。拒答语句、计算工具归属和批准日不变。
+- Reason: 第 9 题的标准计算书需要在写明「表未单列」的前提下给出流砂的工作取值。
+  该取值不得进入土质字典，计算器仍拒绝 soil=流砂。
+- Impact: 工作表中的 answer_basis 只影响答卷用哪一列表列计算；
+  未列入 answer_basis 的土名仍然追问。正式规则包不得因此新增流砂表列。
 -->
 
 # Pipe Spec Agent Constitution
@@ -30,8 +28,10 @@ Sync Impact Report
 > 依据 CJJ 181—2012 原文无相关规定，不作推测性补充。
 
 每条规程结论 MUST 标注条款号或表号。系统 MUST NOT 自造条款号，MUST NOT
-把模型记忆写成规程原文。正文没有写明的等同关系（例如把「流砂」当成
-「粉砂层」）MUST NOT 自动建立。
+把模型记忆写成规程原文。正文没有写明的等同关系 MUST NOT 写入土质字典或
+规则字段。工作表可以单列答卷工作取值；使用时答卷 MUST 同时写明「表未单列」
+和所采用的表列名称。流砂的工作取值是粉砂层，计算器收到的参数是粉砂层，
+MUST NOT 把「流砂」写成表 8.3.4-3 的一列。
 
 ### II. 计算不心算（NON-NEGOTIABLE）
 
@@ -93,4 +93,4 @@ Spec Kit 功能目录只切片实施其中尚未落地的行为。阶段规格�
 影响范围，并同步检查阶段规格里的对应句子。评审 MUST 核对知识边界、
 计算是否心算、未发布规则是否被当成正式结果。
 
-**Version**: 1.1.0 | **Ratified**: 2026-11-26 | **Last Amended**: 2026-11-27
+**Version**: 1.2.0 | **Ratified**: 2026-11-26 | **Last Amended**: 2026-11-28

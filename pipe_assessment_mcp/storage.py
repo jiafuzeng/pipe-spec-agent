@@ -34,8 +34,16 @@ def connect():
         db.close()
 
 
+def _same_answer(previous, body):
+    """幂等冲突只在数值结论变化时成立。说明文字变了仍是同一次计算。"""
+    keys = ("calculation_type", "rule_version", "value", "grade", "formula")
+    return all(previous.get(key) == body.get(key) for key in keys) and previous.get(
+        "parameters"
+    ) == body.get("parameters")
+
+
 def save_result(idempotency_key: str, digest: str, body: dict) -> str | None:
-    """Insert-or-ignore; return conflict error code if digest differs."""
+    """Insert-or-ignore. Same request with the same numbers refreshes the stored body."""
     payload = json.dumps(body, ensure_ascii=False)
     with connect() as db:
         db.execute(
@@ -43,11 +51,17 @@ def save_result(idempotency_key: str, digest: str, body: dict) -> str | None:
             (idempotency_key, digest, payload),
         )
         saved = db.execute(
-            "SELECT digest FROM results WHERE request=?", (idempotency_key,)
+            "SELECT digest, body FROM results WHERE request=?", (idempotency_key,)
         ).fetchone()
-        if saved[0] != digest:
-            return "IDEMPOTENCY_CONFLICT"
-    return None
+        if saved[0] == digest:
+            return None
+        if _same_answer(json.loads(saved[1]), body):
+            db.execute(
+                "UPDATE results SET digest=?, body=? WHERE request=?",
+                (digest, payload, idempotency_key),
+            )
+            return None
+        return "IDEMPOTENCY_CONFLICT"
 
 
 def load_results_by_digest(digests: list[str]) -> list[dict] | None:

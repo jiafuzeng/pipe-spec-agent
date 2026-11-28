@@ -47,7 +47,7 @@
     {
       "label": "API",
       "type": "shell",
-      "command": "set -a && [ -f .env ] && . ./.env; set +a; exec .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000 --workers 1",
+      "command": "set -a && [ -f .env ] && . ./.env; set +a; exec .venv/bin/python -m uvicorn main:app --host 127.0.0.1 --port 8000 --reload --reload-dir app",
       "options": {
         "cwd": "${workspaceFolder}",
         "env": {

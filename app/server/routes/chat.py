@@ -3,19 +3,25 @@
 import asyncio
 import json
 import logging
+import re
 import uuid
+from contextlib import aclosing
+from weakref import WeakValueDictionary
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field
 
+from app.integrations.mcp_client import fetch_artifact
 from app.agent.graph import get_graph
 from app.agent.utils.agent import RECURSION_LIMIT
 from log import bind_turn, reset_turn, trace
 
 router = APIRouter()
 log = logging.getLogger(__name__)
+# One active writer per checkpoint thread in the local server process.
+_turn_locks = WeakValueDictionary()
 
 
 def _now():
@@ -222,7 +228,7 @@ async def turn(sid: str, body: Message, request: Request):
     meta.update(last_message=query, last_activity_at=created)
     await store.aput(("sessions",), sid, meta)
 
-    graph = get_graph()
+    graph = getattr(request.app.state, "graph", None) or get_graph()
     if graph is None:
         raise HTTPException(503, "图未就绪")
 
@@ -246,7 +252,7 @@ async def turn(sid: str, body: Message, request: Request):
         try:
             trace("turn.start", query=query)
             stream = graph.astream(
-                {"query": query},
+                {"query": query, "subject_id": body.subject_id},
                 {
                     "configurable": {"thread_id": sid},
                     "recursion_limit": RECURSION_LIMIT,
@@ -257,13 +263,16 @@ async def turn(sid: str, body: Message, request: Request):
                 if not isinstance(chunk, dict) or not chunk.get("type"):
                     continue
                 seq += 1
-                status = chunk.get("status") or "running"
+                event_status = chunk.get("status") or "running"
+                if chunk["type"] == "answer" and not chunk.get("partial"):
+                    status = event_status
                 data = {
                     k: v for k, v in chunk.items() if k not in {"type", "status"}
                 }
                 event = dict(
                     data,
                     type=chunk["type"],
+                    status=event_status,
                     run_id=run_id,
                     turn_id=turn_id,
                     event_id=seq,
@@ -271,13 +280,13 @@ async def turn(sid: str, body: Message, request: Request):
                     subject_id=body.subject_id,
                     step_id=f"{turn_id}-{seq}",
                 )
-                yield (
-                    f"event: {event['type']}\n"
-                    f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
-                )
                 await asyncio.gather(
                     store.aput(("events", run_id), f"{seq:08d}", event),
                     persist_run(),
+                )
+                yield (
+                    f"event: {event['type']}\n"
+                    f"data: {json.dumps(event, ensure_ascii=False)}\n\n"
                 )
                 await asyncio.sleep(0)
             if status == "running":
@@ -313,8 +322,14 @@ async def turn(sid: str, body: Message, request: Request):
                     pass
             reset_turn(token)
 
+    async def serialized_events():
+        lock = _turn_locks.setdefault(sid, asyncio.Lock())
+        async with lock, aclosing(receive()) as events:
+            async for event in events:
+                yield event
+
     return StreamingResponse(
-        receive(),
+        serialized_events(),
         media_type="text/event-stream",
         headers={
             "Cache-Control": "no-cache",
@@ -322,3 +337,25 @@ async def turn(sid: str, body: Message, request: Request):
             "X-Accel-Buffering": "no",
         },
     )
+
+@router.get("/api/v1/artifacts/{resource_id}")
+async def artifact(resource_id: str):
+    if not re.fullmatch(r"[0-9a-f]{64}", resource_id):
+        raise HTTPException(404, "图表不存在")
+    content, media = await fetch_artifact(resource_id)
+    return Response(content, media_type=media)
+
+
+@router.get("/api/v1/workflow/graphs")
+async def workflow_graphs(request: Request):
+    from app.agent.workflow.clause_retrieval import retrieval_graph
+    from app.agent.workflow.method_comparison import comparison_graph
+    from app.agent.workflow.index_calculation import calculation_graph
+
+    graphs = {}
+    for name, graph in (("main", request.app.state.graph), ("retrieve", retrieval_graph),
+                        ("compare", comparison_graph), ("compute", calculation_graph)):
+        topology = graph.get_graph()
+        graphs[name] = {"nodes": list(topology.nodes),
+                        "edges": [(e.source, e.target) for e in topology.edges]}
+    return graphs

@@ -13,7 +13,7 @@ from app.server.routes import chat, evaluations, health, knowledge
 from log import setup as setup_trace
 
 
-def create_app():
+def create_app(*, branches=None):
     setup_trace()
 
     @asynccontextmanager
@@ -25,7 +25,8 @@ def create_app():
                 await memory_store.setup()
                 app.state.store = memory_store
                 app.state.checkpointer = checkpointer
-                set_graph(compile_graph(checkpointer, memory_store))
+                app.state.graph = compile_graph(checkpointer, memory_store, branches=branches)
+                set_graph(app.state.graph)
                 yield
                 set_graph(None)
 

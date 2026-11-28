@@ -1,5 +1,7 @@
 import json
 import threading
+import subprocess
+import sys
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException
@@ -55,20 +57,13 @@ def _agent_report(refresh: bool) -> Path:
     with _agent_lock:
         if path.is_file() and not refresh:
             return path
-        from app.agent import graph as ag
-        from agentEval.run import run_suite
-
-        previous = ag._graph
         try:
-            report = run_suite("ci")
-            path.write_text(
-                json.dumps(report, ensure_ascii=False, indent=2) + "\n",
-                encoding="utf-8",
+            subprocess.run(
+                [sys.executable, "-m", "agentEval", "--suite", "ci"],
+                cwd=path.parents[1], check=True, timeout=180, capture_output=True,
             )
-        except Exception as exc:
-            raise HTTPException(503, f"Agent 评测失败：{exc}") from exc
-        finally:
-            ag.set_graph(previous)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise HTTPException(503, "Agent 评测未通过或超时") from exc
         if not path.is_file():
             raise HTTPException(503, "Agent 评测未写出报告")
     return path

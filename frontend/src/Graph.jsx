@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo } from "react";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Background,
   Controls,
@@ -11,31 +11,24 @@ import {
   useEdgesState,
   useNodesState,
 } from "@xyflow/react";
+import { request } from "./api.js";
 import dagre from "@dagrejs/dagre";
 import "@xyflow/react/dist/style.css";
 
 const NODE_W = 168;
 const NODE_H = 56;
 
-/** Mirrors compile_graph() in app/agent/graph.py */
-const GRAPH = {
-  nodes: [
-    { id: "START", title: "开始", kind: "terminal" },
-    { id: "recognize", title: "意图识别", note: "四类分类" },
-    { id: "rewrite", title: "问题改写", note: "检索查询", lane: "retrieve" },
-    { id: "react", title: "create_agent", note: "检索+定稿", lane: "retrieve" },
-    { id: "END", title: "结束", kind: "terminal" },
-  ],
-  edges: [
-    ["START", "recognize"],
-    ["recognize", "rewrite"],
-    ["recognize", "END"],
-    ["rewrite", "react"],
-    ["react", "END"],
-  ],
+const titles = {
+  main: "主图", retrieve: "条文问答", compare: "方案对比", compute: "计算推演",
+  __start__: "开始", __end__: "结束", load_context: "加载会话与待办", recognize: "识别意图",
+  dispatch: "路由与恢复", review: "检查结果与待办", publish: "发布答复",
+  plan: "生成计划", collect: "并发收集证据", coverage: "检查覆盖",
+  supplement: "定向补检", synthesize: "汇总与引用", visualize: "比较图表",
+  schema: "获取审核规则", collect_parameters: "核对必填参数", verify_defects: "查表核对缺陷",
+  calculate: "基准与情景计算", plot: "绘制曲线", report: "解释结果",
 };
 
-function layoutGraph(direction = "TB") {
+function layoutGraph(graph, direction = "TB") {
   const g = new dagre.graphlib.Graph().setDefaultEdgeLabel(() => ({}));
   g.setGraph({
     rankdir: direction,
@@ -45,27 +38,19 @@ function layoutGraph(direction = "TB") {
     marginy: 24,
   });
 
-  const rawNodes = GRAPH.nodes.map((node) => ({
-    id: node.id,
+  const rawNodes = graph.nodes.map((id) => ({
+    id,
     type: "topology",
-    data: {
-      title: node.title,
-      name: node.id,
-      note: node.note || "",
-      kind: node.kind || "step",
-      lane: node.lane || "",
-    },
+    data: {title: titles[id] || id, name: id, kind: id.startsWith("__") ? "terminal" : "step"},
     position: { x: 0, y: 0 },
     sourcePosition: direction === "LR" ? "right" : "bottom",
     targetPosition: direction === "LR" ? "left" : "top",
   }));
-  const rawEdges = GRAPH.edges.map(([source, target], index) => ({
+  const rawEdges = graph.edges.map(([source, target], index) => ({
     id: `${source}->${target}-${index}`,
     source,
     target,
     type: "smoothstep",
-    animated:
-      source === "rewrite" && target === "react",
     markerEnd: { type: MarkerType.ArrowClosed, width: 18, height: 18, color: "#176954" },
     style: { stroke: "#176954", strokeWidth: 1.6 },
   }));
@@ -100,18 +85,18 @@ function TopologyNode({ data, sourcePosition, targetPosition }) {
 
 const nodeTypes = { topology: TopologyNode };
 
-function FlowCanvas() {
-  const initial = useMemo(() => layoutGraph("TB"), []);
+function FlowCanvas({ graph }) {
+  const initial = useMemo(() => layoutGraph(graph, "TB"), [graph]);
   const [nodes, setNodes, onNodesChange] = useNodesState(initial.nodes);
   const [edges, setEdges, onEdgesChange] = useEdgesState(initial.edges);
 
   const onLayout = useCallback(
     (direction) => {
-      const next = layoutGraph(direction);
+      const next = layoutGraph(graph, direction);
       setNodes(next.nodes);
       setEdges(next.edges);
     },
-    [setNodes, setEdges],
+    [graph, setNodes, setEdges],
   );
 
   return (
@@ -154,14 +139,24 @@ function FlowCanvas() {
 }
 
 export function Graph() {
+  const [graphs, setGraphs] = useState(null);
+  const [active, setActive] = useState("main");
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    request("/api/v1/workflow/graphs").then(data => {
+      if (live) setGraphs(data);
+    }).catch(() => { if (live) setError("流程图暂时无法加载"); });
+    return () => { live = false; };
+  }, []);
+  if (!graphs) return <p role="status">{error || "正在加载流程图…"}</p>;
   return (
     <figure className="graph topology">
-      <figcaption>
-        使用 <code>@xyflow/react</code> + <code>dagre</code> 自动排版，边关系对齐
-        <code>compile_graph()</code>。意图四类：条文检索、方法/方案对比、计算问数与可视化、闲聊；闲聊直接结束。
-      </figcaption>
-      <ReactFlowProvider>
-        <FlowCanvas />
+      <label>查看流程 <select value={active} onChange={e => setActive(e.target.value)}>
+        {Object.keys(graphs).map(name => <option key={name} value={name}>{titles[name]}</option>)}
+      </select></label>
+      <ReactFlowProvider key={active}>
+        <FlowCanvas graph={graphs[active]} />
       </ReactFlowProvider>
     </figure>
   );

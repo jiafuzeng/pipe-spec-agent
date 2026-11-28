@@ -1,0 +1,315 @@
+import asyncio
+import unittest
+from unittest.mock import patch
+
+from app.agent.answers import TASK_CASES
+from app.agent.graph import compile_graph
+
+
+class BusinessGraphTests(unittest.IsolatedAsyncioTestCase):
+    async def test_standard_overview_with_semantic_service_unavailable(self):
+        items = [
+            dict(evidence_id="purpose", clause_no="1.0.1", quote="规范检测技术，统一评估标准，制定本规程。"),
+            dict(evidence_id="scope", clause_no="1.0.2", quote="本规程适用于对既有城镇排水管道及其附属构筑物进行的检测与评估。"),
+        ]
+        with (
+            patch("app.settings.CHAT_READY", False),
+            patch("app.agent.workflow.research.structured", return_value=None) as semantic,
+            patch("app.agent.workflow.research.search_evidence", return_value=(items, "succeeded")) as search,
+        ):
+            events = [e async for e in compile_graph().astream(
+                {"query": TASK_CASES[0][0]}, stream_mode="custom"
+            )]
+        semantic.assert_not_awaited()
+        self.assertEqual(search.await_count, 2)
+        self.assertEqual(events[-1]["status"], "completed")
+        for item in items:
+            self.assertIn(item["quote"], events[-1]["text"])
+            self.assertIn(item["clause_no"], events[-1]["text"])
+
+    async def test_concurrent_search_progress_arrives_before_results(self):
+        release = asyncio.Event()
+        started = set()
+        finished = set()
+
+        async def search(query):
+            await asyncio.wait_for(release.wait(), timeout=3)
+            return [], "succeeded"
+
+        with (
+            patch("app.settings.CHAT_READY", False),
+            patch("app.agent.workflow.research.search_evidence", side_effect=search),
+        ):
+            async for event in compile_graph().astream({"query": TASK_CASES[0][0]}, stream_mode="custom"):
+                key = event.get("progress_id", "")
+                if key.endswith("-初检"):
+                    if event["type"] == "plan_step":
+                        started.add(key)
+                        if len(started) == 2:
+                            release.set()
+                    elif event["type"] == "tool_call":
+                        self.assertTrue(release.is_set())
+                        finished.add(key)
+        self.assertEqual(len(started), 2)
+        self.assertEqual(started, finished)
+
+    async def test_comparison_plan_precedes_parallel_search(self):
+        entered = 0
+        parallel = asyncio.Event()
+
+        async def search(query):
+            nonlocal entered
+            entered += 1
+            if entered >= 2:
+                parallel.set()
+            await asyncio.wait_for(parallel.wait(), 2)
+            return [], "succeeded"
+
+        with (
+            patch("app.agent.workflow.research.search_evidence", side_effect=search),
+            patch("app.settings.CHAT_READY", False),
+        ):
+            events = [
+                e
+                async for e in compile_graph().astream(
+                    {"query": TASK_CASES[3][0]}, stream_mode="custom"
+                )
+            ]
+        plan = next(i for i, e in enumerate(events) if e.get("tasks"))
+        self.assertEqual(len(events[plan]["tasks"]), 5)
+        self.assertGreater(
+            next(i for i, e in enumerate(events) if e["type"] == "tool_call"), plan
+        )
+        self.assertEqual(events[-1]["type"], "answer")
+
+    async def test_retrieval_failure_is_reported(self):
+        with (
+            patch(
+                "app.agent.workflow.research.search_evidence",
+                return_value=([], "failed"),
+            ),
+            patch("app.settings.CHAT_READY", False),
+        ):
+            events = [
+                e
+                async for e in compile_graph().astream(
+                    {"query": TASK_CASES[0][0]}, stream_mode="custom"
+                )
+            ]
+        self.assertEqual(events[-1]["status"], "blocked")
+        self.assertIn("检索失败", events[-1]["text"])
+
+    async def test_site_selection_resumes_with_cached_evidence(self):
+        from langgraph.checkpoint.memory import InMemorySaver
+        from app.agent.workflow.research import (
+            Plan,
+            Findings,
+            Finding,
+            Selection,
+            Decision,
+        )
+
+        item = {
+            "evidence_id": "site",
+            "clause_no": "test-1",
+            "quote": "测试场景要求核对现场条件。",
+        }
+
+        async def semantic(schema, instruction, payload):
+            if schema is Plan:
+                return Plan(
+                    tasks=[{"topic": "现场选型", "dimensions": ["适用条件"]}],
+                    site_selection=True,
+                )
+            if schema is Findings:
+                return Findings(
+                    supported=[
+                        Finding(
+                            dimension="适用条件",
+                            evidence_id="site",
+                            quote=item["quote"],
+                        )
+                    ]
+                )
+            if schema is Selection:
+                if payload["site_inputs"]:
+                    return Selection(
+                        conclusions=[
+                            Decision(
+                                text="已根据补充条件完成选型", evidence_ids=["site"]
+                            )
+                        ],
+                        missing_site_facts=[],
+                    )
+                return Selection(
+                    conclusions=[],
+                    missing_site_facts=[
+                        Decision(text="请确认现场条件", evidence_ids=["site"])
+                    ],
+                )
+
+        graph = compile_graph(InMemorySaver())
+
+        async def turn(q):
+            return [
+                e
+                async for e in graph.astream(
+                    {"query": q},
+                    {"configurable": {"thread_id": "site"}},
+                    stream_mode="custom",
+                )
+            ]
+
+        with (
+            patch("app.agent.workflow.research.structured", side_effect=semantic),
+            patch(
+                "app.agent.workflow.research.search_evidence",
+                return_value=([item], "succeeded"),
+            ) as search,
+        ):
+            first = await turn(TASK_CASES[6][0])
+            second = await turn("补充：现场条件已确认")
+        self.assertEqual(search.await_count, 1)
+        self.assertEqual(first[-1]["status"], "waiting_input")
+        self.assertEqual(first[-1]["task_id"], second[-1]["task_id"])
+        self.assertEqual(second[-1]["status"], "completed")
+        self.assertIn("test-1", second[-1]["text"])
+
+    async def test_unverified_semantic_citation_is_dropped(self):
+        from app.agent.workflow.research import assess, Findings
+
+        rows = [{"evidence_id": "one", "clause_no": "1", "quote": "原文片段"}]
+        fake = Findings(
+            supported=[{"dimension": "依据", "quote": "捏造原文", "evidence_id": "one"}]
+        )
+        with patch("app.agent.workflow.research.structured", return_value=fake):
+            cells, _ = await assess(
+                {"topic": "问题", "dimensions": ["依据"]}, rows, "问题"
+            )
+        self.assertEqual(cells, {})
+
+    async def test_comparison_chart_created_by_mcp(self):
+        import os
+        from tempfile import TemporaryDirectory
+        from pipe_assessment_mcp import server, storage
+        from app.agent.workflow.method_comparison import visualize
+        from app.integrations.mcp_client import invoke
+
+        async def local_tool(name, args):
+            self.assertEqual(name, "plot_comparison")
+            return server.plot_comparison(**args)
+
+        async def invoke_local(n, a):
+            return await invoke(n, a, local_tool)
+
+        record = {"quote": "CCTV <测试>", "clause_no": "测试条款"}
+        state = {
+            "original_query": "生成对比图",
+            "tasks": [{"topic": "CCTV", "id": "a", "dimensions": ["现场"]}],
+            "rows": [{"id": "a", "cells": {"现场": record}}],
+        }
+        with (
+            TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"MCP_DATA_DIR": tmp}),
+            patch(
+                "app.agent.workflow.method_comparison.invoke", side_effect=invoke_local
+            ),
+        ):
+            with patch("app.agent.workflow.method_comparison.emit") as send:
+                await visualize(state)
+            chart = send.call_args.args[1]
+            self.assertEqual(chart["chart_type"], "table")
+            self.assertIn("CCTV <测试>", chart["entries"][0]["text"])
+            artifacts = list((storage.data_root() / "artifacts").glob("*.svg"))
+            self.assertEqual(artifacts, [])
+
+    async def test_five_methods_four_dimensions_are_grounded_before_publish(self):
+        from app.agent.workflow.research import (
+            Findings,
+            Selection,
+            Decision,
+            METHODS,
+            DIMENSIONS,
+        )
+
+        async def search(query):
+            method = next(m for m in METHODS if m in query)
+            return [
+                dict(
+                    evidence_id=method,
+                    clause_no=f"测试-{method}",
+                    quote="。".join(f"{method}的{dim}摘录" for dim in DIMENSIONS),
+                )
+            ], "succeeded"
+
+        async def semantic(schema, instruction, payload):
+            if schema is Findings:
+                task = payload["task"]
+                method = task["topic"]
+                return Findings(
+                    supported=[
+                        dict(
+                            dimension=d, evidence_id=method, quote=f"{method}的{d}摘录"
+                        )
+                        for d in task["dimensions"]
+                    ]
+                )
+            if schema is Selection:
+                return Selection(
+                    conclusions=[Decision(text="测试选择结论", evidence_ids=["QV"])],
+                    missing_site_facts=[],
+                )
+
+        with (
+            patch("app.agent.workflow.research.structured", side_effect=semantic),
+            patch("app.agent.workflow.research.search_evidence", side_effect=search),
+        ):
+            events = [
+                e
+                async for e in compile_graph().astream(
+                    {"query": TASK_CASES[3][0]}, stream_mode="custom"
+                )
+            ]
+        final = events[-1]
+        self.assertEqual(final["status"], "completed")
+        self.assertEqual(set(final["citations"]), set(METHODS))
+        for m in METHODS:
+            for d in DIMENSIONS:
+                self.assertIn(f"{m}的{d}摘录（测试-{m}）", final["text"])
+        self.assertIn("测试选择结论（测试-QV）", final["text"])
+
+    async def test_selection_graph_renders_condition_and_cited_choice(self):
+        import os
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+        from app.agent.workflow.method_comparison import visualize
+        from pipe_assessment_mcp.server import plot_comparison
+
+        async def render(name, args):
+            self.assertEqual(args["layout"], "selection")
+            return plot_comparison(**args)
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"MCP_DATA_DIR": tmp}),
+            patch("app.agent.workflow.method_comparison.invoke", side_effect=render),
+            patch("app.agent.workflow.method_comparison.emit") as send,
+        ):
+            await visualize(
+                {
+                    "original_query": "画选型图",
+                    "rows": [],
+                    "tasks": [],
+                    "selection": [
+                        dict(
+                            topic="条件 A",
+                            dimension="推荐方案",
+                            text="方案 B（测试条款）",
+                        )
+                    ],
+                }
+            )
+            chart = send.call_args.args[1]
+            self.assertEqual(chart["chart_type"], "selection")
+            self.assertEqual(chart["entries"][0]["topic"], "条件 A")
+            self.assertEqual(chart["entries"][0]["text"], "方案 B（测试条款）")

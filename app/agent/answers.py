@@ -79,7 +79,7 @@ TASK_CASES: list[tuple[str, Intent]] = [
     ),
     (
         "声纳检测为何不能单独作为结构性缺陷的判定依据？检查井检测应安排在管道检测之前还是之后？检查井的核心检查项目有哪些？",
-        "compare",
+        "retrieve",
     ),
     (
         "某 DN800 混凝土污水管，埋深约 4.5 m，管内水位约 60%，积泥较厚，位于城市次干道，现场不具备停水降水条件。请给出检测方案、实施顺序、安全措施和选择依据。",
@@ -131,13 +131,20 @@ def classify_turn(query: str) -> Intent:
         return locked
     if _CHITCHAT.match(text):
         return "chitchat"
+    if re.search(r"(?:RI|MI|修复指数|养护指数)",text,re.I) and re.search(r"只算|直接算|给出数值|重算",text):
+        return "compute"
     if _SCHEME_CONTENTS.search(text):
         return "retrieve"
+    names = _mentioned_methods(text)
+    comparing = _SCHEME_ACTION.search(text) or (
+        len(names) >= 2 and re.search(r"比较|对比|选型", text)
+    )
+    if comparing and not re.search(r"计算|统计|算一下|分别取|求值", text):
+        return "compare"
     if _COMPUTE_FORCE.search(text) or (
         _COMPUTE.search(text) and not _COMPUTE_LOOKUP.search(text)
     ):
         return "compute"
-    names = _mentioned_methods(text)
     if _COMPARE_BOUND.search(text) and re.search(
         r"检测|检查井|声纳|CCTV|QV", text, re.I
     ):

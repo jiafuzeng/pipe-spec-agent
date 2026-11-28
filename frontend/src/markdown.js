@@ -1,4 +1,6 @@
-/** 轻量 Markdown → 安全 HTML（标题 / 列表 / 粗体 / 行内代码 / 段落）。 */
+/** 轻量 Markdown → 安全 HTML（标题 / 列表 / 粗体 / 行内代码 / 段落 / 公式）。 */
+
+import katex from "katex";
 
 function escapeHtml(text) {
   return String(text)
@@ -12,6 +14,41 @@ function inlineMarkdown(text) {
   return escapeHtml(text)
     .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
     .replace(/`([^`]+)`/g, "<code>$1</code>");
+}
+
+function toLatex(body) {
+  return body
+    .replaceAll("Smax", "S_{\\max}")
+    .replaceAll("ΣP_i1", "\\sum P_{i_1}")
+    .replaceAll("ΣP_i2", "\\sum P_{i_2}")
+    .replaceAll("n1", "n_{1}")
+    .replaceAll("n2", "n_{2}")
+    .replaceAll("α", "\\alpha")
+    .replaceAll("×", "\\times ")
+    .replaceAll("(1/n)", "\\dfrac{1}{n}")
+    .replaceAll("(1/2)", "\\dfrac{1}{2}")
+    .replaceAll("max{P_i}", "\\max\\{P_i\\}")
+    .replaceAll("，", ",\\ ")
+    .replace(/[\u4e00-\u9fff]+/g, (text) => `\\text{${text}}`);
+}
+
+function formulaHtml(line) {
+  let body = line.trim().replace(/。\s*$/, "");
+  if (body.startsWith("**") && body.endsWith("**")) body = body.slice(2, -2).trim();
+  let note = "";
+  const clause = /（([^）]+)）\s*$/.exec(body);
+  if (clause) {
+    note = clause[0];
+    body = body.slice(0, -clause[0].length).trim();
+  }
+  if (!/^(?:当\s*)?(?:Smax|S|F|RI|MI|n)\s*=/.test(body) && !/^当\s*Smax/.test(body)) return "";
+  const math = katex.renderToString(toLatex(body), {
+    displayMode: true,
+    throwOnError: false,
+    strict: "ignore",
+  });
+  const caption = note ? `<figcaption>${escapeHtml(note)}</figcaption>` : "";
+  return `<figure class="formula">${math}${caption}</figure>`;
 }
 
 /**
@@ -34,7 +71,23 @@ export function renderMarkdown(source) {
     list = null;
   }
 
-  for (const raw of lines) {
+  function cells(line) {
+    return line.trim().slice(1, -1).split(/(?<!\\)\|/).map(s => inlineMarkdown(s.trim().replaceAll("\\|", "|")));
+  }
+
+  for (let i = 0; i < lines.length; i++) {
+    const raw = lines[i];
+    if (raw.startsWith("|") && /^\|(?:\s*:?-{3,}:?\s*\|)+$/.test(lines[i + 1] || "")) {
+      flushList();
+      const headers = cells(raw).map(c => `<th>${c}</th>`).join("");
+      const rows = [];
+      i++;
+      while (lines[i + 1]?.startsWith("|")) {
+        rows.push("<tr>" + cells(lines[++i]).map(c => `<td>${c}</td>`).join("") + "</tr>");
+      }
+      html.push(`<div class="answer-table-scroll" role="region" aria-label="回答表格" tabindex="0"><table><thead><tr>${headers}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`);
+      continue;
+    }
     const line = raw.trimEnd();
     const heading = /^(#{1,3})\s+(.+)$/.exec(line);
     const ul = /^[-*]\s+(.+)$/.exec(line);
@@ -67,7 +120,8 @@ export function renderMarkdown(source) {
       continue;
     }
     flushList();
-    html.push(`<p>${inlineMarkdown(line.trim())}</p>`);
+    const formula = formulaHtml(line.trim());
+    html.push(formula || `<p>${inlineMarkdown(line.trim())}</p>`);
   }
   flushList();
   return html.join("");

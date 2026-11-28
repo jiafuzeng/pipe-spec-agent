@@ -553,7 +553,7 @@ select {
   flex-wrap: wrap;
   align-items: baseline;
   gap: 2px 14px;
-  margin-top: 2px;
+  margin-top: 12px;
 }
 .cite-label {
   color: #b0b0b0;
@@ -1009,6 +1009,23 @@ pre,
 .reply.markdown h3 + p {
   margin-top: 0;
 }
+.reply .formula {
+  margin: 0.35rem 0 0.85rem;
+  padding: 0.15rem 0.25rem 0;
+  overflow-x: auto;
+  text-align: center;
+  border-bottom: 1px solid transparent;
+}
+.reply .formula .katex-display {
+  margin: 0.35em 0;
+}
+.reply .formula figcaption {
+  margin-top: -0.15rem;
+  text-align: right;
+  font-family: "Iowan Old Style", Palatino, "Songti SC", serif;
+  font-size: 0.82rem;
+  color: #6b6256;
+}
 .reply.markdown h1 { font-size: 1.15em; }
 .reply.markdown h2 { font-size: 1.08em; }
 .reply.markdown h3 { font-size: 1.05em; }
@@ -1082,7 +1099,7 @@ pre {
   margin: 6px 0 2px;
   padding: 0 0 0 12px;
   list-style: none;
-  max-height: 200px;
+  max-height: 18rem;
   overflow: auto;
 }
 .think-body li {
@@ -1102,6 +1119,13 @@ pre {
   height: 3px;
   border-radius: 50%;
   background: #c8c8c8;
+}
+.think.live .think-body li.current {
+  color: #3a3a3a;
+  font-weight: 600;
+}
+.think.live .think-body li.current::before {
+  background: #176654;
 }
 .think-label:hover {
   border-color: transparent;
@@ -1523,3 +1547,43 @@ figure th {
 .eval-detail { padding: 8px 16px 16px; background: var(--sand); }
 .eval-detail blockquote { margin: 8px 0 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .eval-page .pagehead select { width: auto; }
+
+.answer-table-scroll {
+  max-width: 100%;
+  min-width: 0;
+  overflow-x: auto;
+  margin: .65em 0;
+}
+.answer-table-scroll table { width: 100%; border-collapse: collapse; }
+.answer-table-scroll th, .answer-table-scroll td {
+  min-width: 9em;
+  padding: .5em .75em;
+  border: 1px solid #dce4df;
+  text-align: left;
+  vertical-align: top;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.answer-table-scroll th { background: #f3f6f4; }
+.ask .turn, .reply-block { min-width: 0; }
+
+.answer-chart {
+  margin: 1.25rem 0 0.5rem;
+  padding: 0.85rem 0.9rem 0.7rem;
+  border: 1px solid #e4dccb;
+  background: #fbf8f2;
+}
+.answer-chart figcaption {
+  font-family: "Iowan Old Style", Palatino, "Songti SC", serif;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+.answer-chart svg { display: block; width: 100%; max-width: 46rem; }
+.answer-chart svg text {
+  fill: #243038;
+  font-family: "Iowan Old Style", Palatino, "Songti SC", serif;
+  font-size: 13px;
+}
+.selection-chart { list-style: none; padding: 0; }
+.selection-chart li { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 2fr); gap: .7em; align-items: center; margin: .45em 0; }
+.selection-chart li strong, .selection-chart li span:last-child { padding: .5em; background: #edf4f0; }

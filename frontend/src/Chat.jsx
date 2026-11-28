@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { api, deleteSession, examples, listSessions, offline, renameSession, request, streamTurn } from "./api.js";
+import AnswerChart from "./AnswerChart.jsx";
+import AnswerTable from "./AnswerTable.jsx";
 import { renderMarkdown } from "./markdown.js";
 
 const names = [
@@ -10,9 +12,17 @@ const names = [
   "现场适用条件",
   "声纳与检查井",
   "检测方案分析",
+  "RI 参数曲线",
+  "计算参数追问",
+  "缺陷综合推演",
 ];
 const toolNames = {
   search_clauses: "检索条款",
+  get_calculation_schema: "读取计算规则",
+  lookup_defect_score: "查询缺陷分值",
+  calculate_index: "计算指标",
+  plot_curve: "整理曲线数据",
+  plot_comparison: "整理对比数据",
 };
 const INTENT_LABELS = {
   retrieve: "基础条文与概念检索",
@@ -43,70 +53,19 @@ function thinkLine(event) {
 }
 
 function Think({ events, live }) {
-  const items = (events || [])
-    .map((event) => ({ event, text: thinkLine(event) }))
-    .filter((item) => item.text);
-  const lines = items.map((item) => item.text);
+  const steps = new Map();
+  for (const event of events) {
+    const line = thinkLine(event);
+    if (line) steps.set(event.data.progress_id || event, line);
+  }
+  const shown = [...steps.values()];
   const [open, setOpen] = useState(live);
-  const [typed, setTyped] = useState("");
-  const [lineIndex, setLineIndex] = useState(0);
   const body = useRef(null);
-  const cursor = useRef({ index: -1, text: "" });
-  const linesKey = lines.join("\n");
-  const reduceMotion =
-    typeof window !== "undefined" &&
-    window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const linesKey = shown.join("\n");
+  useEffect(() => { setOpen(live); }, [live]);
   useEffect(() => {
-    setOpen(live);
-  }, [live]);
-  useEffect(() => {
-    if (!live || reduceMotion) {
-      const last = Math.max(0, lines.length - 1);
-      cursor.current = { index: last, text: lines[last] || "" };
-      setLineIndex(last);
-      setTyped(cursor.current.text);
-      return;
-    }
-    if (!lines.length) {
-      cursor.current = { index: -1, text: "" };
-      setLineIndex(0);
-      setTyped("");
-      return;
-    }
-    const target = lines.length - 1;
-    const text = lines[target] || "";
-    const chars = [...text];
-    let count = 0;
-    if (cursor.current.index === target && text.startsWith(cursor.current.text)) {
-      count = [...cursor.current.text].length;
-    } else {
-      cursor.current = { index: target, text: "" };
-      setTyped("");
-    }
-    setLineIndex(target);
-    if (count >= chars.length) {
-      cursor.current = { index: target, text };
-      setTyped(text);
-      return;
-    }
-    const timer = window.setInterval(() => {
-      count += 1;
-      const next = chars.slice(0, count).join("");
-      cursor.current = { index: target, text: next };
-      setTyped(next);
-      if (count >= chars.length) window.clearInterval(timer);
-    }, 28);
-    return () => window.clearInterval(timer);
-  }, [live, linesKey, reduceMotion]);
-  useEffect(() => {
-    if (!live || !body.current) return;
-    body.current.scrollTop = body.current.scrollHeight;
-  }, [live, typed, lineIndex, linesKey]);
-  const shown = !live
-    ? lines
-    : lines.length === 0
-      ? []
-      : lines.slice(0, lineIndex).concat([typed]);
+    if (live && body.current) body.current.scrollTop = body.current.scrollHeight;
+  }, [live, open, linesKey]);
   return (
     <div className={(open ? "think open" : "think done") + (live ? " live" : "")}>
       <button
@@ -120,14 +79,13 @@ function Think({ events, live }) {
       {open && (
         <ol className="think-body" ref={body} aria-live={live ? "polite" : undefined}>
           {shown.map((line, i) => (
-            <li key={i}>
+            <li key={i} className={live && i === shown.length - 1 ? "current" : undefined}>
               {line}
-              {live && i === shown.length - 1 && <i className="caret" />}
             </li>
           ))}
           {live && shown.length === 0 && (
             <li>
-              <i className="caret" />
+              正在提交问题，等候服务响应
             </li>
           )}
         </ol>
@@ -334,7 +292,13 @@ function Turn({ turn, live, cited, selected, onCite, onSelect }) {
   const answers = turn.events.filter((e) => e.type === "answer");
   const latestAnswer = answers[answers.length - 1];
   function answerDisplay(text) {
-    return String(text).replace(/\s*〔[^〕]+〕/g, "").replace(/[ \t]{2,}/g, " ").trim();
+    const clauses = new Set(evidence.map((item) => item.clause_no));
+    return String(text)
+      .replace(/（([^（）\n]+)）(?=[ \t]*(?:$|\n|\|))/g,
+        (marker, clause) => clauses.has(clause) ? "" : marker)
+      .replace(/\s*〔[^〕]+〕/g, "")
+      .replace(/[ \t]{2,}/g, " ")
+      .trim();
   }
   function answerHtml(text) {
     return renderMarkdown(answerDisplay(text));
@@ -389,14 +353,19 @@ function Turn({ turn, live, cited, selected, onCite, onSelect }) {
       JSON.stringify(data, null, 2);
     const partial = data.partial === true;
     const asMarkdown = data.format === "markdown" || /[*_`#\-]/.test(String(raw));
-    const cites = citedIndexes(raw, data);
     return (
       <div className={"reply-block" + (partial ? " streaming" : "")} key={key}>
         <div
           className={"reply" + (selected ? " selected" : "") + (asMarkdown ? " markdown" : "")}
           onClick={() => evidence.length && onSelect(0)}
         >
-          {asMarkdown ? (
+          {data.blocks?.length ? data.blocks.map((block, index) =>
+            block.type === "table" ? (
+              <AnswerTable key={index} columns={block.columns} rows={block.rows} display={answerDisplay} />
+            ) : (
+              <div key={index} className="reply-md" dangerouslySetInnerHTML={{ __html: answerHtml(block.text) }} />
+            )
+          ) : asMarkdown ? (
             <div
               className="reply-md"
               dangerouslySetInnerHTML={{ __html: answerHtml(raw) }}
@@ -406,21 +375,22 @@ function Turn({ turn, live, cited, selected, onCite, onSelect }) {
           )}
           {partial && live && <i className="caret" />}
         </div>
-        {cites.length > 0 && (
-          <div className="reply-cites">
-            <span className="cite-label">原文引用</span>
-            {cites.map(citeButton)}
-          </div>
-        )}
       </div>
     );
   }
+  const answerData = latestAnswer ? eventPayload(latestAnswer) : null;
+  const footerCites = answerData
+    ? citedIndexes(answerData.text || "", answerData)
+    : [];
   return (
     <article className="turn">
       <h3>{turn.question}</h3>
       {(live || thoughts.length > 0) && <Think events={thoughts} live={live} />}
-      {latestAnswer &&
-        renderAnswer(eventPayload(latestAnswer), "answer")}
+      {answerData && renderAnswer(answerData, "answer")}
+      {turn.events.filter(e => e.type === "chart").map((e, i) => {
+        const data = eventPayload(e);
+        return <AnswerChart key={data.event_id ?? i} data={data} events={turn.events} display={answerDisplay} />;
+      })}
       {!live &&
         turn.events.map(({ type, data }, i) => {
           if (type !== "error") return null;
@@ -435,6 +405,12 @@ function Turn({ turn, live, cited, selected, onCite, onSelect }) {
             </div>
           );
         })}
+      {footerCites.length > 0 && (
+        <div className="reply-cites">
+          <span className="cite-label">原文引用</span>
+          {footerCites.map(citeButton)}
+        </div>
+      )}
     </article>
   );
 }

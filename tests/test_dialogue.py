@@ -4,43 +4,9 @@ from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from langchain_core.messages import AIMessage
+from agentEval.run import parse_sse
 
 from rag.dialogue import REFUSAL
-
-
-def _fake_create_agent(*, model, tools, system_prompt):
-    search = tools[0]
-
-    class _Agent:
-        async def astream(self, inputs, config=None, stream_mode=None):
-            content = inputs["messages"][0]["content"]
-            query = content
-            if "检索查询：" in content:
-                query = content.split("检索查询：", 1)[1].split("\n", 1)[0].strip()
-            result = await search.ainvoke({"query": query})
-            text = (
-                REFUSAL
-                if "未命中" in str(result)
-                else "- **结论**：依据检索条款作答"
-            )
-            final = {"messages": [AIMessage(content=text)]}
-            modes = stream_mode if isinstance(stream_mode, list) else [stream_mode]
-            if "updates" in modes and "values" in modes:
-                deciding = AIMessage(
-                    content="",
-                    tool_calls=[
-                        {"name": "search_clauses", "id": "call-1", "args": {"query": query}}
-                    ],
-                )
-                yield ("updates", {"model": {"messages": [deciding]}})
-                yield ("updates", {"tools": {}})
-                yield ("updates", {"model": {"messages": [AIMessage(content=text)]}})
-                yield ("values", final)
-            else:
-                yield final
-
-    return _Agent()
 
 
 class TurnTests(unittest.TestCase):
@@ -55,18 +21,9 @@ class TurnTests(unittest.TestCase):
         )
         env.start()
         self.addCleanup(env.stop)
-        agent = patch(
-            "app.agent.utils.agent.create_agent",
-            side_effect=_fake_create_agent,
-        )
-        agent.start()
-        self.addCleanup(agent.stop)
-        rewrite = patch(
-            "app.agent.workflow.rewrite_query",
-            side_effect=lambda q, intent: q,
-        )
-        rewrite.start()
-        self.addCleanup(rewrite.stop)
+        offline = patch("app.settings.CHAT_READY", False)
+        offline.start()
+        self.addCleanup(offline.stop)
         self._client_cm = TestClient(create_app())
         self.api = self._client_cm.__enter__()
         self.addCleanup(self._client_cm.__exit__, None, None, None)
@@ -110,12 +67,10 @@ class TurnTests(unittest.TestCase):
                 },
             ).text
         self.assertIn("event: plan_step", text)
-        self.assertIn("问题改写为检索查询", text)
-        self.assertIn("模型决定调用工具", text)
+        self.assertIn("检索计划", text)
         self.assertIn("event: tool_call", text)
-        self.assertIn("工具结果已回传", text)
-        self.assertIn("模型依据检索结果整理回答", text)
-        self.assertIn("2.1.1", text)
+        self.assertNotIn("calculate_index", text)
+        self.assertIn("尚未完成语义核对", text)
         self.assertIn("CCTV", text)
         self.assertIn("QV", text)
         self.assertIn("回答校验", text)
@@ -139,113 +94,56 @@ class TurnTests(unittest.TestCase):
             "app.agent.tools.search_clauses", return_value={"evidence": []}
         ) as search:
             self.api.post(self.url, json={"message": "第1.0.1条写了什么？"})
-            search.assert_called_once()
+            self.assertEqual(search.call_count, 2)  # 初检与一次定向补检
 
-    def test_index_question_uses_retrieval_not_mcp(self):
+    def test_index_question_requires_mcp_schema(self):
+        text = self.api.post(self.url, json={"message": "计算养护指数"}).text
+        events = parse_sse(text)
+        self.assertTrue(any(e.get("tool") == "get_calculation_schema" for e in events))
+        self.assertEqual(events[-1]["status"], "blocked")
+
+    def test_model_failure_can_return_direct_clause_with_verified_id(self):
+        evidence = [
+            {
+                "evidence_id": "p1",
+                "clause_no": "1.0.1",
+                "quote": "1.0.1 为加强城镇排水管道检测管理，制定本规程。",
+            }
+        ]
         with patch(
-            "app.agent.tools.search_clauses", return_value={"evidence": []}
-        ) as search:
-            text = self.api.post(self.url, json={"message": "计算养护指数"}).text
-        search.assert_called()
-        self.assertIn("问题改写为检索查询", text)
-        self.assertIn("回答校验", text)
-        self.assertNotIn("get_calculation_schema", text)
-        self.assertNotIn("clarification_required", text)
+            "app.agent.tools.search_clauses", return_value={"evidence": evidence}
+        ):
+            events = parse_sse(
+                self.api.post(self.url, json={"message": "编制目的是什么？"}).text
+            )
+        self.assertEqual(events[-1]["citations"], ["p1"])
+        self.assertIn("1.0.1", events[-1]["text"])
 
-    def test_react_recursion_falls_back_to_evidence(self):
-        from langgraph.errors import GraphRecursionError
-
-        class _Looping:
-            async def astream(self, inputs, config=None, stream_mode=None):
-                yield ("updates", {"tools": {}})
-                raise GraphRecursionError("Recursion limit of 10 reached")
-
+    def test_remote_timeout_uses_approved_lexical_retrieval(self):
         evidence = [
             {
                 "evidence_id": "p1",
                 "clause_no": "1.0.1",
-                "quote": "1.0.1 为加强城镇排水管道检测管理，制定本规程。",
+                "quote": "为加强城镇排水管道检测管理，制定本规程。",
             }
         ]
         with (
-            patch(
-                "app.agent.utils.agent.create_agent",
-                return_value=_Looping(),
-            ),
-            patch(
-                "app.agent.tools.search_clauses",
-                return_value={"evidence": evidence},
-            ),
+            patch("app.agent.tools.search_clauses", side_effect=TimeoutError),
+            patch("app.agent.tools.search_approved_lexical", return_value=evidence),
         ):
-            text = self.api.post(
-                self.url,
-                json={"message": "编制目的是什么？"},
-            ).text
-        self.assertNotIn("TOOL_UNAVAILABLE", text)
-        self.assertIn("达到步数上限", text)
-        self.assertIn("event: answer", text)
+            events = parse_sse(
+                self.api.post(self.url, json={"message": "编制目的是什么？"}).text
+            )
+        self.assertTrue(any(e.get("outcome") == "lexical_fallback" for e in events))
+        self.assertEqual(events[-1]["citations"], ["p1"])
 
-    def test_react_timeout_falls_back_to_evidence(self):
-        class _TimedOut:
-            async def astream(self, inputs, config=None, stream_mode=None):
-                yield ("updates", {"tools": {}})
-                raise TimeoutError("Request timed out.")
-
-        evidence = [
-            {
-                "evidence_id": "p1",
-                "clause_no": "1.0.1",
-                "quote": "1.0.1 为加强城镇排水管道检测管理，制定本规程。",
-            }
-        ]
+    def test_all_retrieval_paths_failed(self):
         with (
-            patch(
-                "app.agent.utils.agent.create_agent",
-                return_value=_TimedOut(),
-            ),
-            patch(
-                "app.agent.tools.search_clauses",
-                return_value={"evidence": evidence},
-            ),
+            patch("app.agent.tools.search_clauses", side_effect=TimeoutError),
+            patch("app.agent.tools.search_approved_lexical", side_effect=RuntimeError),
         ):
-            text = self.api.post(
-                self.url,
-                json={"message": "编制目的是什么？"},
-            ).text
-        self.assertNotIn("TOOL_UNAVAILABLE", text)
-        self.assertIn("模型超时", text)
-        self.assertIn("event: answer", text)
-
-    def test_react_timeout_exception_group_falls_back(self):
-        class _Grouped:
-            async def astream(self, inputs, config=None, stream_mode=None):
-                yield ("updates", {"tools": {}})
-                raise ExceptionGroup(
-                    "During task with name 'model'",
-                    [TimeoutError("Request timed out.")],
-                )
-
-        evidence = [
-            {
-                "evidence_id": "p1",
-                "clause_no": "1.0.1",
-                "quote": "1.0.1 为加强城镇排水管道检测管理，制定本规程。",
-            }
-        ]
-        with (
-            patch(
-                "app.agent.utils.agent.create_agent",
-                return_value=_Grouped(),
-            ),
-            patch(
-                "app.agent.tools.search_clauses",
-                return_value={"evidence": evidence},
-            ),
-        ):
-            text = self.api.post(
-                self.url,
-                json={"message": "编制目的是什么？"},
-            ).text
-        self.assertNotIn("TOOL_UNAVAILABLE", text)
-        self.assertIn("模型超时", text)
-        self.assertIn("event: answer", text)
+            events = parse_sse(
+                self.api.post(self.url, json={"message": "编制目的是什么？"}).text
+            )
+        self.assertEqual(events[-1]["status"], "blocked")
+        self.assertNotIn(REFUSAL, events[-1]["text"])

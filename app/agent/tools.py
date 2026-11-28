@@ -11,7 +11,7 @@ from langchain_core.tools import tool
 from langgraph.config import get_stream_writer
 
 from app.agent.utils.compress import compress_items, render_clauses
-from app.knowledge.retrieval import search_clauses
+from app.knowledge.retrieval import search_approved_lexical, search_clauses
 from log import trace
 
 _evidence: ContextVar[list | None] = ContextVar("agent_evidence", default=None)
@@ -56,7 +56,10 @@ async def search_evidence(query: str) -> tuple[list, str]:
         items = (await asyncio.to_thread(search_clauses, query))["evidence"]
         return items, "succeeded"
     except Exception:
-        return [], "failed"
+        try:
+            return await asyncio.to_thread(search_approved_lexical, query), "lexical_fallback"
+        except Exception:
+            return [], "failed"
 
 
 @tool("search_clauses")

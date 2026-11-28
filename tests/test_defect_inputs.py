@@ -22,6 +22,10 @@ class DefectInputTests(unittest.TestCase):
             self.assertEqual(Decimal(result["S"]), Decimal(mean))
             self.assertEqual(Decimal(result["Smax"]), Decimal(peak))
             self.assertEqual(Decimal(result["F"]), max(Decimal(mean), Decimal(peak)))
+        near = derive_pair(["5", "5"], "1.2", policy)
+        self.assertEqual(near["group"], "n2")
+        self.assertEqual(near["alpha"], "1.1")
+        self.assertEqual(near["F_from"], "S")
 
     def test_fixture_without_reviewed_domain_cannot_derive(self):
         import os
