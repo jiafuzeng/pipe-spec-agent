@@ -9,6 +9,8 @@ dist/
 data/knowledge/
 data/mcp/
 agentEval/last_report.json
+agentEval/progress.json
+agentEval/progress.json.tmp
 :memory:.ses
 .ruff_cache/
 

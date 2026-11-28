@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from "react";
+import AnswerChart from "./AnswerChart.jsx";
 import { request } from "./api.js";
+import { renderMarkdown } from "./markdown.js";
 
 function listed(value) {
   if (value == null) return "";
@@ -8,110 +10,240 @@ function listed(value) {
   return String(value);
 }
 
-function Expect({ expect }) {
-  if (!expect) return null;
-  const rows = [
-    ["动作", expect.action],
-    ["工具次数", expect.tool_calls && listed(Object.entries(expect.tool_calls).map(([name, n]) => name + " × " + n))],
-    ["引用其一", expect.citations_any_of && listed(expect.citations_any_of)],
-    ["必须追问", expect.missing_parameters && listed(expect.missing_parameters)],
-    ["追问分组", expect.missing_parameter_groups && expect.missing_parameter_groups.map((group) => group.id + "（" + listed(group.any_of) + "）").join("；")],
-    ["计算值", expect.results && expect.results.map((row) => listed(row)).join("；")],
-    ["曲线", expect.chart && expect.chart.points + " 个点"],
-    ["拒答句", expect.refusal_text],
-    ["事件", expect.events_include && listed(expect.events_include)],
-  ].filter(([, value]) => value);
+function markFor(row, progress, result) {
+  if (progress?.status === "running") {
+    const done = (progress.finished || []).find((item) => item.id === row.id);
+    if (done) return done.passed ? "通过" : "未覆盖";
+    if (progress.id === row.id) return "进行中";
+    return "等待";
+  }
+  if (result) return result.passed ? "通过" : "未覆盖";
+  return row.module;
+}
+
+function statusClass(status) {
+  if (status === "通过") return "pass";
+  if (status === "未覆盖") return "fail";
+  if (status === "进行中") return "run";
+  return "wait";
+}
+
+function escapeHtml(text) {
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function highlight(html, phrases, className) {
+  const unique = [...new Set((phrases || []).filter((item) => item && String(item).length >= 2 && /[\u4e00-\u9fff0-9%]/.test(item)))];
+  unique.sort((a, b) => b.length - a.length);
+  let next = html;
+  for (const phrase of unique) {
+    const needle = escapeHtml(phrase);
+    next = next.split(/(<[^>]+>)/).map((part) => (
+      part.startsWith("<") ? part : part.split(needle).join(`<mark class="${className}">${needle}</mark>`)
+    )).join("");
+  }
+  return next;
+}
+
+function Failures({ turn }) {
+  const missing = turn?.missing || [];
+  const forbidden = turn?.forbidden || [];
+  const chart = turn?.chart_failure;
+  if (!missing.length && !forbidden.length && !chart) return null;
   return (
-    <section>
-      <h3>期望</h3>
-      {rows.map(([label, value]) => <p key={label}><strong>{label}</strong> {value}</p>)}
-    </section>
+    <div className="eval-fails">
+      <h4>未通过</h4>
+      {missing.map((item) => <p key={item} className="fail-miss">未覆盖：{item}</p>)}
+      {forbidden.map((item) => <p key={item} className="fail-forbid">超出标准：{item}</p>)}
+      {chart && <p className="fail-chart">{chart}</p>}
+    </div>
   );
 }
 
-function Turn({ turn }) {
+function Compare({ standard, turn, round }) {
+  const failed = Boolean(turn && !turn.passed);
+  const standardHtml = highlight(renderMarkdown(standard), turn?.missing, "fail-miss");
+  const resultHtml = highlight(renderMarkdown(turn?.answer || ""), turn?.forbidden, "fail-forbid");
   return (
-    <article>
-      <h3>第 {turn.index + 1} 轮 · {turn.passed ? "通过" : "失败"} · {turn.action}</h3>
-      {turn.message && <p>{turn.message}</p>}
-      <Expect expect={turn.expect} />
-      <section>
-        <h3>实际</h3>
-        <p>规则 {turn.rule_mode}{turn.rule_versions?.length ? " · " + turn.rule_versions.join("、") : ""}</p>
-        {turn.tools && Object.keys(turn.tools).length > 0 && <p>工具 {Object.entries(turn.tools).map(([name, n]) => name + " × " + n).join("、")}</p>}
-        {turn.clarification && <p>追问 {listed(turn.clarification.fields)}{turn.clarification.groups?.length ? "；分组 " + turn.clarification.groups.map((group) => listed(group.any_of)).join("；") : ""}</p>}
-        {turn.results?.map((row, i) => <p key={i}>计算结果 {row.type} = {row.value}{row.parameters ? " · " + listed(row.parameters) : ""}</p>)}
-        {turn.charts?.map((chart, i) => <p key={i}>曲线 {chart.points} 个点</p>)}
-        {turn.answer && <blockquote>{turn.answer}</blockquote>}
-        {turn.citations?.map((item, i) => (
-          <blockquote key={i}><strong>{item.clause}{item.page ? " · PDF 第 " + item.page + " 页" : ""}</strong><br />{item.quote}</blockquote>
-        ))}
-        {turn.failures?.map((fail) => <p key={fail} className="warning" role="alert">{fail}</p>)}
+    <div className="eval-panes">
+      <section className="eval-pane standard">
+        <h3>标准答案{round}</h3>
+        <div className="pane-body reply markdown">
+          <div className="reply-md" dangerouslySetInnerHTML={{ __html: standardHtml }} />
+        </div>
       </section>
-    </article>
+      <section className={"eval-pane result" + (turn ? (failed ? " fail" : " pass") : " empty")}>
+        <h3>系统结果{round}{turn ? (turn.passed ? " · 通过" : " · 未通过") : ""}</h3>
+        <div className="pane-body">
+          {turn?.answer
+            ? <div className="reply markdown"><div className="reply-md" dangerouslySetInnerHTML={{ __html: resultHtml }} /></div>
+            : <p className="eval-empty">{turn ? "这一轮系统没有写出回答" : "还没有系统结果"}</p>}
+          {(turn?.charts || []).map((chart, index) => (
+            <AnswerChart key={chart.event_id ?? index} data={chart} events={[]} display={(text) => text} />
+          ))}
+        </div>
+        <Failures turn={turn} />
+      </section>
+    </div>
+  );
+}
+
+function progressLine(progress) {
+  const total = progress.total || 0;
+  const done = progress.finished?.length || 0;
+  if (!progress.index) return progress.phase || "正在启动评测";
+  const phase = progress.phase && progress.phase !== "已完成" ? ` · ${progress.phase}` : "";
+  return `已完成 ${done} / ${total} · 正在评测第 ${progress.index} 题 ${progress.title}${phase}`;
+}
+
+function Gold({ row, result, mark }) {
+  const status = mark || row.module;
+  const realTurns = result?.turns || [];
+  const turns = realTurns.length
+    ? realTurns
+    : [result ? { answer: "", passed: Boolean(result.passed), missing: result.missing || [], forbidden: [], chart_failure: "" } : null];
+  const sections = turns.length > 1
+    ? String(row.answer || "").split(/\n(?=### 续轮)/)
+    : [row.answer];
+  return (
+    <details open className={status === "进行中" ? "eval-case gold-case current" : "eval-case gold-case"}>
+      <summary>
+        <small>{row.id}</small>
+        <strong>{row.title}</strong>
+        <span className={statusClass(status)}>{status}</span>
+      </summary>
+      <div className="eval-detail">
+        <p className="eval-query">{row.query}</p>
+        <p className="eval-cite"><strong>依据条款</strong> {listed(row.citations)}</p>
+        {row.continuation && <p className="eval-cite"><strong>评测续问</strong> {row.continuation.query}</p>}
+        {turns.map((turn, index) => (
+          <Compare
+            key={turn?.index ?? index}
+            standard={sections[index] || ""}
+            turn={turn}
+            round={turns.length > 1 ? ` · 第 ${index + 1} 轮` : ""}
+          />
+        ))}
+      </div>
+    </details>
   );
 }
 
 export function AgentEval() {
   const [report, setReport] = useState(null);
   const [error, setError] = useState("");
+  const [standards, setStandards] = useState(null);
+  const [standardsError, setStandardsError] = useState("");
+  const [progress, setProgress] = useState(null);
   const [revision, setRevision] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
-    setReport(null);
-    setError("");
-    const refresh = revision ? "?refresh=1" : "";
-    request("/api/v1/evaluations/agent" + refresh, { signal: controller.signal })
-      .then((data) => { if (!controller.signal.aborted) setReport(data); })
-      .catch((e) => { if (!controller.signal.aborted) setError(e.message); });
+    request("/api/v1/evaluations/agent/standards", { signal: controller.signal })
+      .then((data) => { if (!controller.signal.aborted) setStandards(data); })
+      .catch((e) => { if (!controller.signal.aborted) setStandardsError(e.message); });
     return () => controller.abort();
+  }, []);
+  useEffect(() => {
+    const controller = new AbortController();
+    let timer;
+    async function follow(start) {
+      try {
+        if (start) {
+          const started = await request("/api/v1/evaluations/agent/runs", {
+            method: "POST",
+            signal: controller.signal,
+          });
+          if (!controller.signal.aborted) setProgress(started);
+        }
+        const current = await request("/api/v1/evaluations/agent/progress", {
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        setProgress(current);
+        if (current.active) {
+          timer = setTimeout(() => follow(false), 1000);
+          return;
+        }
+        const data = await request("/api/v1/evaluations/agent", { signal: controller.signal });
+        if (!controller.signal.aborted) setReport(data);
+      } catch (e) {
+        if (!controller.signal.aborted) setError(e.message);
+      }
+    }
+    setError("");
+    follow(revision > 0);
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
   }, [revision]);
-  const summary = report?.summary;
+  const running = Boolean(progress?.active);
+  const gold = report?.dataset === "gold_answers";
+  const summary = !running && gold && report.summary?.total ? report.summary : null;
+  const byId = new Map((gold ? report.results || [] : []).map((row) => [row.id, row]));
+  const done = progress?.finished?.length || 0;
+  const total = progress?.total || standards?.cases?.length || 0;
+  const percent = total ? Math.round((done / total) * 100) : 0;
   return (
     <div className="eval-page">
       <div className="crumb">评测 / Agent 评测</div>
       <div className="pagehead"><h1>Agent 评测</h1>
-        <button disabled={!report && !error && revision > 0} onClick={() => setRevision((n) => n + 1)}>
+        <button disabled={running} onClick={() => setRevision((n) => n + 1)}>
           重新评测
         </button>
       </div>
+      {running && (
+        <div className="eval-progress" role="status">
+          <p>{progressLine(progress)}</p>
+          <div className="eval-bar" aria-hidden="true"><i style={{ width: `${percent}%` }} /></div>
+        </div>
+      )}
+      <section className="panel">
+        <h2>任务书九题标准答案</h2>
+        <p className="standard-note">每一题上栏是标准答案，下栏是系统实际回答。未通过的内容分三种颜色。</p>
+        <p className="eval-legend">
+          <span className="swatch miss">未覆盖</span>
+          <span className="swatch forbid">超出标准</span>
+          <span className="swatch chart">图表不符</span>
+        </p>
+        {standardsError && <p className="warning" role="alert">{standardsError}</p>}
+        {!standards && !standardsError && <p role="status">正在读取标准答案…</p>}
+        {standards?.cases.map((row) => (
+          <Gold
+            key={row.id}
+            row={row}
+            result={byId.get(row.id)}
+            mark={markFor(row, running ? progress : null, byId.get(row.id))}
+          />
+        ))}
+      </section>
       {error && (
         <p className="warning" role="alert">
           {error}
           <button type="button" onClick={() => setRevision((n) => n + 1)}>重试</button>
         </p>
       )}
-      {!report && !error && (
-        <p role="status">{revision ? "正在重新评测…" : "正在读取评测报告…"}</p>
+      {progress?.status === "failed" && !running && (
+        <p className="warning" role="alert">
+          {progress.error || "评测没有完成"}
+          <button type="button" onClick={() => setRevision((n) => n + 1)}>重试</button>
+        </p>
       )}
-      {report && <>
-        <p>{report.agent_entry} · 检索 {report.retrieval_mode} · 工具 {report.mode}</p>
+      {!report && !error && <p role="status">正在读取评测报告…</p>}
+      {report && !gold && <p>已有报告不是按这九题标准答案评测的。重新评测后会按标准答案覆盖要点。</p>}
+      {gold && !running && !report.summary?.total && <p>还没有评测结果。重新评测时，这里会显示做到哪一题。</p>}
+      {summary && (
         <div className="eval-metrics">
           {[
             ["通过", summary.passed + " / " + summary.total],
-            ["动作", summary.action_pass_rate?.toFixed(3) ?? "—"],
-            ["引用或拒答", summary.citation_pass_rate?.toFixed(3) ?? "—"],
-            ["工具次数", summary.tool_constraint_pass_rate?.toFixed(3) ?? "—"],
+            ["要点覆盖", summary.coverage?.toFixed(3) ?? "—"],
           ].map(([label, value]) => <div key={label}><small>{label}</small><strong>{value}</strong></div>)}
         </div>
-        <section className="panel">
-          <h2>逐题结果</h2>
-          <p>展开一题可核对题面、期望动作和工具、实际回答、引用、追问、计算值。检索是否找对原文不在这里判。</p>
-          {report.results.map((row) => (
-            <details key={row.id} className="eval-case">
-              <summary>
-                <small>{row.id}</small>
-                <strong>{row.turns?.[0]?.message || row.reason || row.origin || ""}</strong>
-                <span>{row.skipped ? "已跳过" : row.passed ? "通过" : "失败"}{row.origin ? " · " + row.origin : ""}</span>
-              </summary>
-              <div className="eval-detail">
-                {row.reason && <p>{row.reason}</p>}
-                {row.turns?.map((turn) => <Turn key={turn.index} turn={turn} />)}
-              </div>
-            </details>
-          ))}
-        </section>
-      </>}
+      )}
     </div>
   );
 }

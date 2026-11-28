@@ -275,8 +275,10 @@ class BusinessGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(final["citations"]), set(METHODS))
         for m in METHODS:
             for d in DIMENSIONS:
-                self.assertIn(f"{m}的{d}摘录（测试-{m}）", final["text"])
-        self.assertIn("测试选择结论（测试-QV）", final["text"])
+                self.assertIn(f"{m}的{d}摘录", final["text"])
+                self.assertNotIn(f"（测试-{m}）", final["text"])
+        self.assertIn("测试选择结论", final["text"])
+        self.assertNotIn("（测试-QV）", final["text"])
 
     async def test_selection_graph_renders_condition_and_cited_choice(self):
         import os
@@ -313,3 +315,55 @@ class BusinessGraphTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(chart["chart_type"], "selection")
             self.assertEqual(chart["entries"][0]["topic"], "条件 A")
             self.assertEqual(chart["entries"][0]["text"], "方案 B（测试条款）")
+
+
+class ExcerptTests(unittest.IsolatedAsyncioTestCase):
+    async def test_method_difference_is_explained_without_inline_cites(self):
+        from unittest.mock import patch
+
+        from app.agent.answers import TASK_CASES
+        from app.agent.workflow import research
+        from app.knowledge.retrieval import search_approved_lexical
+
+        async def lexical(query):
+            return search_approved_lexical(query, limit=5), "lexical_fallback"
+
+        question = TASK_CASES[1][0]
+        state = {
+            "original_query": question,
+            "query": question,
+            "intent": "retrieve",
+            "task_id": "t",
+            "site_selection": False,
+            "resume_data": {},
+        }
+        with (
+            patch.object(research, "structured", return_value=None),
+            patch.object(research, "search_evidence", lexical),
+        ):
+            planned = await research.plan_research(state)
+            state.update(planned)
+            state["rows"] = (await research.search(state))["rows"]
+            gaps = research.coverage(state)["gaps"]
+            if gaps:
+                state["gaps"] = gaps
+                state.update(await research.supplement(state))
+            draft = (await research.summarize(state))["draft_answer"]
+        self.assertIn("### 适用条件差异", draft)
+        self.assertIn("不应带水", draft)
+        self.assertIn("20%", draft)
+        self.assertIn("1/2", draft)
+        self.assertIn("50m", draft)
+        self.assertIn("300mm", draft)
+        self.assertIn("初步评估", draft)
+        self.assertIn("最终评判依据", draft)
+        self.assertNotRegex(draft, r"（\d")
+
+    def test_sonar_depth_is_an_applicability_excerpt(self):
+        from app.agent.workflow.research import direct_excerpt
+
+        row = {
+            "clause_no": "5.1.1",
+            "quote": "声纳检测时，管道内水深应大于 300mm。",
+        }
+        self.assertTrue(direct_excerpt("声纳", "适用条件", row))

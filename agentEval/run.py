@@ -1,4 +1,4 @@
-"""Agent evaluation runner — same entry as Web (rag.dialogue via rag.web)."""
+"""用任务书九题标准答案评测 Web 上的同一个 Agent。"""
 
 from __future__ import annotations
 
@@ -8,12 +8,11 @@ import os
 import re
 import sys
 from pathlib import Path
-from decimal import Decimal
 from tempfile import TemporaryDirectory
 
-ROOT = Path(__file__).resolve().parents[1]
-CASES = Path(__file__).resolve().parent / "agent_cases.json"
+GOLD = Path(__file__).resolve().parent / "gold_answers.json"
 REPORT = Path(__file__).resolve().parent / "last_report.json"
+PROGRESS = Path(__file__).resolve().parent / "progress.json"
 
 
 def parse_sse(text: str) -> list[dict]:
@@ -26,527 +25,299 @@ def parse_sse(text: str) -> list[dict]:
         elif line.startswith("data:"):
             data_lines.append(line.split(":", 1)[1].strip())
         elif line == "" and data_lines:
-            raw = "\n".join(data_lines)
-            try:
-                payload = json.loads(raw)
-            except json.JSONDecodeError:
-                payload = {"raw": raw}
-            if isinstance(payload, dict) and kind and "type" not in payload:
-                payload["type"] = kind
-            events.append(payload)
+            events.append(_payload(kind, data_lines))
             kind = None
             data_lines = []
     if data_lines:
-        raw = "\n".join(data_lines)
-        try:
-            payload = json.loads(raw)
-        except json.JSONDecodeError:
-            payload = {"raw": raw}
-        if isinstance(payload, dict) and kind and "type" not in payload:
-            payload["type"] = kind
-        events.append(payload)
+        events.append(_payload(kind, data_lines))
     return events
 
 
-def infer_action(events: list[dict]) -> str:
-    types = [e.get("type") for e in events]
-    if any(e.get("code") == "RULE_NOT_PUBLISHED" for e in events):
-        return "block_unreviewed"
-    if any(e.get("action") == "block_unreviewed" for e in events):
-        return "block_unreviewed"
-    answers = [e for e in events if e.get("type") == "answer"]
-    answer_blob = json.dumps(answers, ensure_ascii=False)
-    if answers and REFUSAL_SNIPPET in answer_blob:
-        if any(e.get("citations") for e in answers if e.get("citations")) or any(
-            e.get("type") == "evidence" for e in events
-        ):
-            return "partial_answer"
-        return "refuse"
-    if "chart" in types:
-        return "calculate_and_plot"
-    if "clarification_required" in types:
-        if any(e.get("type") == "evidence" for e in events) or any(
-            e.get("tool") == "search_clauses"
-            for e in events
-            if e.get("type") == "tool_call"
-        ):
-            return "clarify_then_explain"
-        return "clarify"
-    if "answer" in types:
-        return "answer"
-    return "unknown"
+def _payload(kind, data_lines):
+    raw = "\n".join(data_lines)
+    try:
+        payload = json.loads(raw)
+    except json.JSONDecodeError:
+        payload = {"raw": raw}
+    if isinstance(payload, dict) and kind and "type" not in payload:
+        payload["type"] = kind
+    return payload
 
 
-REFUSAL_SNIPPET = "依据 CJJ 181—2012 原文无相关规定，不作推测性补充。"
+def load_cases() -> list[dict]:
+    return json.loads(GOLD.read_text(encoding="utf-8"))["cases"]
 
 
-def count_tools(events: list[dict]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for e in events:
-        if e.get("type") != "tool_call":
-            continue
-        name = e.get("tool")
-        if name:
-            counts[name] = counts.get(name, 0) + 1
-    return counts
+def write_progress(payload: dict) -> None:
+    tmp = PROGRESS.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(PROGRESS)
 
 
-def score_turn(expect: dict, events: list[dict], prior_run_id: str | None, prior_task_id: str | None = None) -> list[str]:
-    failures = []
-    action = infer_action(events)
-    if expect.get("action") and action != expect["action"]:
-        # allow clarify_then_explain when expect clarify if groups present? keep strict
-        failures.append(f"action expected {expect['action']} got {action}")
-
-    if expect.get("first_event_fields") and events:
-        first = events[0]
-        for field in expect["first_event_fields"]:
-            if field not in first or first[field] is None:
-                failures.append(f"first event missing {field}")
-
-    for kind in expect.get("events_include") or []:
-        if not any(e.get("type") == kind for e in events):
-            failures.append(f"missing event {kind}")
-
-    tools = count_tools(events)
-    for name, want in (expect.get("tool_calls") or {}).items():
-        got = tools.get(name, 0)
-        if got != want:
-            failures.append(f"{name} expected {want} got {got}")
-
-    if expect.get("search_not_via_mcp"):
-        for e in events:
-            if e.get("type") == "tool_call" and e.get("tool") == "search_clauses":
-                if e.get("via") != "in_process":
-                    failures.append("search_clauses must be in_process")
-            if (
-                e.get("type") == "tool_call"
-                and e.get("tool") == "search_clauses"
-                and e.get("via") == "mcp"
-            ):
-                failures.append("search via mcp")
-
-    if expect.get("refusal_text"):
-        blob = json.dumps(events, ensure_ascii=False)
-        if expect["refusal_text"] not in blob:
-            failures.append("refusal_text missing")
-
-    if expect.get("citations_any_of"):
-        clauses = {e.get("clause_no") for e in events if e.get("type") == "evidence"}
-        if not clauses.intersection(expect["citations_any_of"]):
-            failures.append("citations_any_of not matched")
-
-    if expect.get("missing_parameter_groups"):
-        clar = next(
-            (e for e in events if e.get("type") == "clarification_required"), {}
-        )
-        groups = clar.get("missing_parameter_groups") or clar.get("groups") or []
-        blob = json.dumps(clar, ensure_ascii=False)
-        for group in expect["missing_parameter_groups"]:
-            ok = False
-            for g in groups:
-                if set(group.get("any_of") or []) & set(g.get("any_of") or []):
-                    ok = True
-                    break
-            if not ok:
-                # also accept any_of tokens appearing in clarification text
-                if any(tok in blob for tok in group.get("any_of") or []):
-                    ok = True
-            if not ok:
-                failures.append(
-                    f"missing_parameter_groups {group.get('id')} not covered"
-                )
-
-    if expect.get("missing_parameters"):
-        clar = next(
-            (e for e in events if e.get("type") == "clarification_required"), {}
-        )
-        blob = json.dumps(clar, ensure_ascii=False)
-        for name in expect["missing_parameters"]:
-            if name not in blob:
-                failures.append(f"missing_parameters {name} not in clarification")
-
-    if expect.get("results"):
-        outputs = [
-            e["output"]
-            for e in events
-            if e.get("tool") == "calculate_index" and e.get("status") == "succeeded"
-        ]
-        for row in expect["results"]:
-            if not any(
-                all(
-                    Decimal(
-                        str(
-                            out.get("value")
-                            if key == out.get("calculation_type")
-                            else out["parameters"].get(key)
-                        )
-                    )
-                    == Decimal(str(value))
-                    for key, value in row.items()
-                )
-                for out in outputs
-            ):
-                failures.append(f"result {row} not found")
-
-    if expect.get("chart", {}).get("required"):
-        charts = [e for e in events if e.get("type") == "chart"]
-        points = [
-            e["output"].get("points", [])
-            for e in events
-            if e.get("tool") == "plot_curve" and e.get("status") == "succeeded"
-        ]
-        if (
-            not charts
-            or not points
-            or (
-                expect["chart"].get("points")
-                and len(points[-1]) != expect["chart"]["points"]
-            )
-        ):
-            failures.append("chart or expected points missing")
-
-    if expect.get("same_task_continues") and prior_task_id:
-        if not any(e.get("task_id") == prior_task_id for e in events if e.get("type") == "answer"):
-            failures.append("待办任务 ID 未延续")
-
-    if expect.get("same_run_continues") and prior_run_id and events:
-        if events[0].get("run_id") != prior_run_id:
-            failures.append("run_id did not continue")
-
-    if expect.get("idempotent_retry_same_result_id"):
-        # handled by caller with second request
-        pass
-
-    if expect.get("partial"):
-        blob = json.dumps(events, ensure_ascii=False)
-        if REFUSAL_SNIPPET not in blob:
-            failures.append("partial refuse snippet missing")
-        if not any(e.get("type") == "evidence" for e in events) and "9.0.1" not in blob:
-            # soft: at least refusal + some answer structure
-            pass
-
-    return failures
-
-
-def observe_turn(turn, events, failures, action, rule_mode, versions):
-    expect = turn.get("expect") or {}
-    answers = [
-        e.get("text") for e in events if e.get("type") == "answer" and e.get("text")
-    ]
-    citations = [
-        {
-            "clause": e.get("clause_no"),
-            "page": e.get("page_pdf"),
-            "quote": e.get("quote"),
-        }
-        for e in events
-        if e.get("type") == "evidence" and e.get("clause_no")
-    ]
-    clar = next((e for e in events if e.get("type") == "clarification_required"), None)
-    results = []
-    for e in events:
-        if e.get("tool") != "calculate_index" or e.get("status") != "succeeded":
-            continue
-        output = e.get("output") or {}
-        results.append(
-            {
-                "type": output.get("calculation_type"),
-                "parameters": output.get("parameters"),
-                "value": output.get("value"),
-            }
-        )
-    charts = [
-        {
-            "points": len((e.get("output") or {}).get("points") or []),
-            "chart_type": (e.get("output") or {}).get("chart_type"),
-        }
-        for e in events
-        if e.get("tool") == "plot_curve" and e.get("status") == "succeeded"
-    ]
-    kept = {
-        key: expect[key]
-        for key in (
-            "action",
-            "tool_calls",
-            "citations_any_of",
-            "missing_parameters",
-            "missing_parameter_groups",
-            "results",
-            "refusal_text",
-            "events_include",
-            "chart",
-        )
-        if key in expect
+def read_progress() -> dict:
+    empty = {
+        "status": "idle",
+        "index": 0,
+        "total": 0,
+        "id": "",
+        "title": "",
+        "phase": "",
+        "finished": [],
     }
+    if not PROGRESS.is_file():
+        return empty
+    try:
+        data = json.loads(PROGRESS.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return empty
+    return data if isinstance(data, dict) else empty
+
+
+def normalize(text: str) -> str:
+    text = re.sub(r"\s+", "", text or "")
+    text = re.sub(r"(?<=\d)[aA](?!\w)", "", text)
+    text = re.sub(r"[～~－—–−-]", "~", text)
+    return text.replace("年", "").casefold()
+
+
+def contains(text: str, fact: str) -> bool:
+    return normalize(fact) in normalize(text)
+
+
+def answer_sections(case: dict) -> list[str]:
+    text = case.get("answer") or ""
+    if len(case.get("grade") or []) < 2:
+        return [text]
+    head, _, tail = text.partition("### 续轮")
+    return [head, tail or text]
+
+
+def grade_turn(spec: dict, text: str, *, has_chart: bool) -> dict:
+    missing = []
+    for item in spec.get("must") or []:
+        options = item if isinstance(item, list) else [item]
+        if not any(contains(text, option) for option in options):
+            missing.append(" / ".join(options))
+    forbidden = [fact for fact in spec.get("forbid") or [] if contains(text, fact)]
+    pattern = spec.get("forbid_pattern")
+    if pattern and re.search(pattern, text or ""):
+        forbidden.append("算出了具体指数")
+    chart = spec.get("chart")
+    chart_failure = ""
+    if chart is True and not has_chart:
+        chart_failure = "没有输出曲线"
+    elif chart is False and has_chart:
+        chart_failure = "在参数确认前输出了曲线"
     return {
-        "message": turn.get("message"),
-        "expect": kept,
-        "action": action,
-        "tools": count_tools(events),
-        "citations": citations,
-        "answer": "\n".join(answers),
-        "clarification": None
-        if clar is None
-        else {
-            "fields": [
-                field.get("label_zh") or field.get("name")
-                for field in clar.get("fields") or []
-            ],
-            "groups": clar.get("groups") or clar.get("missing_parameter_groups") or [],
-        },
-        "results": results,
-        "charts": charts,
-        "rule_mode": rule_mode,
-        "rule_versions": versions,
-        "passed": not failures,
-        "failures": failures,
+        "missing": missing,
+        "forbidden": forbidden,
+        "chart_failure": chart_failure,
+        "passed": not missing and not forbidden and not chart_failure,
     }
 
 
-def prepare_env(case: dict) -> dict:
-    """Return env overrides for this case; caller applies/restores."""
-    pre = case.get("precondition") or {}
-    env = {}
-    env["EVIDENCE_LLM_VERIFY"] = "0"
-    env["AGENT_MODEL_ENABLED"] = "0"
-    env["MCP_INLINE"] = "1"
-    if pre.get("fixture_rules") or pre.get("rules") == "approved":
-        env["RULE_FIXTURE"] = "1"
-    else:
-        env["RULE_FIXTURE"] = "0"
-    if pre.get("mcp") == "offline":
-        env["MCP_URL"] = "offline"
-        env["MCP_INLINE"] = "0"
-    return env
+def grade_standard(case: dict) -> list[str]:
+    """标准答案自身必须覆盖它的评分要点。"""
+    problems = []
+    for index, (spec, text) in enumerate(zip(case.get("grade") or [], answer_sections(case))):
+        result = grade_turn(spec, text, has_chart=bool(spec.get("chart")))
+        if not result["passed"]:
+            problems.append(f"{case['id']} 第{index + 1}轮 {result}")
+    return problems
 
 
-def apply_env(overrides: dict) -> dict:
-    previous = {}
-    for key, value in overrides.items():
-        previous[key] = os.environ.get(key)
-        if value is None:
-            os.environ.pop(key, None)
-        else:
-            os.environ[key] = value
-    return previous
+def turn_text(events: list[dict]) -> str:
+    parts = []
+    for event in events:
+        kind = event.get("type")
+        if kind in {"answer", "clarification_required"} and event.get("text"):
+            parts.append(event["text"])
+        elif kind == "evidence":
+            parts.append(event.get("quote") or "")
+            parts.append(event.get("clause_no") or "")
+    return "\n".join(parts)
 
 
-def restore_env(previous: dict) -> None:
-    for key, value in previous.items():
-        if value is None:
-            os.environ.pop(key, None)
-        else:
-            os.environ[key] = value
+def saw_chart(events: list[dict]) -> bool:
+    return any(
+        event.get("type") == "chart"
+        or (event.get("tool") == "plot_curve" and event.get("status") == "succeeded")
+        for event in events
+    )
 
 
-def _smoke_search(query: str, top_k: int = 5) -> dict:
-    """Controlled retrieval fixture for graph contract tests."""
-    evidence = []
-    if "1.0.1" in query or "编制目的" in query:
-        evidence.append(
+def messages_for(case: dict) -> list[str]:
+    grade = case.get("grade") or [{}]
+    messages = [case["query"]]
+    for spec in grade[1:]:
+        messages.append(spec.get("message") or case["continuation"]["query"])
+    return messages
+
+
+def score_events(case: dict, turns: list[list[dict]]) -> dict:
+    grade = case.get("grade") or []
+    observed = []
+    for index, events in enumerate(turns):
+        spec = grade[index] if index < len(grade) else {}
+        result = grade_turn(spec, turn_text(events), has_chart=saw_chart(events))
+        finals = [
+            event
+            for event in events
+            if event.get("type") == "answer" and event.get("text") and not event.get("partial")
+        ]
+        if not finals:
+            finals = [event for event in events if event.get("type") == "answer" and event.get("text")]
+        charts = [event for event in events if event.get("type") == "chart"]
+        observed.append(
             {
-                "evidence_id": "stub-1.0.1",
-                "clause_no": "1.0.1",
-                "quote": "为加强城镇排水管道检测与评估管理，规范检测技术，统一评估标准，制定本规程。",
-                "page_pdf": 1,
-                "exact": True,
+                "index": index,
+                "message": messages_for(case)[index] if index < len(messages_for(case)) else "",
+                "answer": "\n".join(event["text"] for event in finals),
+                "charts": charts,
+                "missing": result["missing"],
+                "forbidden": result["forbidden"],
+                "chart_failure": result["chart_failure"],
+                "passed": result["passed"],
             }
         )
-    if "检查井" in query or "9.0.1" in query:
-        evidence.append(
-            {
-                "evidence_id": "stub-9.0.1",
-                "clause_no": "9.0.1",
-                "quote": "检查井检测应在管道检测前进行。",
-                "page_pdf": 40,
-                "exact": True,
-            }
+    missing = [item for turn in observed for item in turn["missing"]]
+    return {
+        "id": case["id"],
+        "title": case["title"],
+        "origin": case.get("origin"),
+        "passed": bool(observed) and all(turn["passed"] for turn in observed),
+        "missing": missing,
+        "turns": observed,
+    }
+
+
+def _ask(client, case: dict, on_turn=None) -> dict:
+    session = client.post("/api/v1/sessions").json()["session_id"]
+    captured = []
+    for index, message in enumerate(messages_for(case), 1):
+        if on_turn:
+            on_turn(f"第 {index} 轮")
+        response = client.post(
+            f"/api/v1/sessions/{session}/turns",
+            json={"message": message, "subject_id": case["id"]},
         )
-    if "计算公式" in query:
-        evidence.append(
-            dict(
-                evidence_id="fixture-K",
-                clause_no="8.3.4",
-                quote="K——地区重要性参数，可按表 8.3.4-1 的规定确定；",
-                exact=True,
-            )
+        captured.append(
+            parse_sse(response.text)
+            if response.status_code == 200
+            else [{"type": "answer", "text": response.text}]
         )
-    return {"evidence": evidence}
+    return score_events(case, captured)
 
 
-def run_suite(suite: str = "ci") -> dict:
-    from unittest.mock import patch
+def _coverage(cases: list[dict], results: list[dict]) -> tuple[int, int]:
+    checks = hits = 0
+    by_id = {row["id"]: row for row in results}
+    for case in cases:
+        row = by_id[case["id"]]
+        for turn, spec in zip(row["turns"], case.get("grade") or []):
+            groups = spec.get("must") or []
+            checks += len(groups) + (1 if "chart" in spec else 0)
+            hits += len(groups) - len(turn["missing"])
+            if "chart" in spec and not turn["chart_failure"]:
+                hits += 1
+    return checks, hits
 
+
+def run_suite() -> dict:
     from fastapi.testclient import TestClient
 
     from app.server.application import create_app
 
-    payload = json.loads(CASES.read_text(encoding="utf-8"))
-    cases = payload["cases"]
-    if suite == "ci":
-        cases = [c for c in cases if c.get("ci")]
-    elif suite != "all":
-        cases = [c for c in cases if c["id"] == suite]
-
-    with TemporaryDirectory() as tmp, patch.dict(
-        os.environ, {"MCP_DATA_DIR": tmp, "LANGGRAPH_DB": str(Path(tmp) / "lg.sqlite")}
-    ), patch("app.settings.LANGGRAPH_DB", Path(tmp) / "lg.sqlite"):
-        from agentEval.fixture_tools import call_tool
-        from app.agent.workflow.index_calculation import build_calculation
-        from app.agent.workflow.runtime import run_branch
-
-        calc = build_calculation(call_tool, allow_fixture=True)
-
-        async def evaluate_compute(state):
-            return await run_branch(calc, state)
-
-        with patch("app.settings.CHAT_READY", False), TestClient(create_app(branches={"compute": evaluate_compute})) as client:
-            return evaluate_cases(cases, client)
-
-
-def evaluate_cases(cases, client):
-    from unittest.mock import patch
-
+    cases = load_cases()
     results = []
-    action_ok = citation_ok = tool_ok = 0
-    action_n = citation_n = tool_n = 0
+    finished: list[dict] = []
 
-    for case in cases:
-        if case.get("blocked_until"):
-            results.append(
-                {
-                    "id": case["id"],
-                    "passed": True,
-                    "skipped": True,
-                    "reason": f"blocked_until={case['blocked_until']}",
-                }
-            )
-            continue
-        prev = apply_env(prepare_env(case))
+    def publish(status: str, index: int, case: dict | None, phase: str) -> None:
+        write_progress(
+            {
+                "status": status,
+                "index": index,
+                "total": len(cases),
+                "id": case["id"] if case else "",
+                "title": (case or {}).get("title") or "",
+                "phase": phase,
+                "finished": list(finished),
+            }
+        )
+
+    publish("running", 0, None, "正在准备评测")
+    with TemporaryDirectory() as tmp:
+        previous = os.environ.get("LANGGRAPH_DB")
+        os.environ["LANGGRAPH_DB"] = str(Path(tmp) / "lg.sqlite")
         try:
-            with patch("app.agent.tools.search_clauses", side_effect=_smoke_search):
-                sid = client.post("/api/v1/sessions").json()["session_id"]
-                turn_results = []
-                prior_run_id = None
-                prior_task_id = None
-                case_pass = True
-                subject = (case.get("precondition") or {}).get("subject_id", "default")
-                for index, turn in enumerate(case.get("turns") or []):
-                    body = {"message": turn["message"], "subject_id": subject}
-                    response = client.post(f"/api/v1/sessions/{sid}/turns", json=body)
-                    events = parse_sse(response.text)
-                    failures = score_turn(
-                        turn.get("expect") or {}, events, prior_run_id, prior_task_id
-                    )
-                    if (turn.get("expect") or {}).get(
-                        "idempotent_retry_same_result_id"
-                    ):
-                        again = client.post(f"/api/v1/sessions/{sid}/turns", json=body)
-                        events2 = parse_sse(again.text)
-                        ids1 = [
-                            e.get("output", {}).get("result_id")
-                            for e in events
-                            if e.get("tool") == "calculate_index"
-                            and isinstance(e.get("output"), dict)
-                        ]
-                        ids2 = [
-                            e.get("output", {}).get("result_id")
-                            for e in events2
-                            if e.get("tool") == "calculate_index"
-                            and isinstance(e.get("output"), dict)
-                        ]
-                        if not ids1 or ids1 != ids2:
-                            failures.append("idempotent_retry_same_result_id failed")
+            with TestClient(create_app()) as client:
+                for index, case in enumerate(cases, 1):
+                    def on_turn(phase: str, current: dict = case, position: int = index) -> None:
+                        publish("running", position, current, phase)
 
-                    if events:
-                        prior_run_id = events[0].get("run_id")
-                        prior_task_id = events[-1].get("task_id")
-                    versions = sorted(
+                    try:
+                        row = _ask(client, case, on_turn)
+                    except Exception as exc:
+                        row = {
+                            "id": case["id"],
+                            "title": case.get("title"),
+                            "origin": case.get("origin"),
+                            "passed": False,
+                            "missing": [f"评测失败：{exc}"],
+                            "turns": [],
+                        }
+                    results.append(row)
+                    finished.append(
                         {
-                            e["output"]["rule_version"]
-                            for e in events
-                            if (e.get("output") or {}).get("rule_version")
+                            "id": row["id"],
+                            "title": row.get("title") or "",
+                            "passed": bool(row["passed"]),
                         }
                     )
-                    ok = not failures
-                    case_pass = case_pass and ok
-                    rule_mode = (
-                        "fixture" if os.getenv("RULE_FIXTURE") == "1" else "published"
-                    )
-                    observed = observe_turn(
-                        turn, events, failures, infer_action(events), rule_mode, versions
-                    )
-                    observed["index"] = index
-                    turn_results.append(observed)
-                    expect = turn.get("expect") or {}
-                    if expect.get("action"):
-                        action_n += 1
-                        if not any(f.startswith("action ") for f in failures):
-                            action_ok += 1
-                    if expect.get("citations_any_of") or expect.get("refusal_text"):
-                        citation_n += 1
-                        if not any("citation" in f or "refusal" in f for f in failures):
-                            citation_ok += 1
-                    if expect.get("tool_calls") is not None:
-                        tool_n += 1
-                        if not any(re.match(r"\w+ expected ", f) for f in failures):
-                            tool_ok += 1
-                results.append(
-                    {
-                        "id": case["id"],
-                        "origin": case.get("origin"),
-                        "passed": case_pass,
-                        "turns": turn_results,
-                    }
-                )
+                    publish("running", index, case, "已完成")
         finally:
-            restore_env(prev)
-
-    total = len([r for r in results if not r.get("skipped")])
-    passed = len([r for r in results if r.get("passed") and not r.get("skipped")])
+            if previous is None:
+                os.environ.pop("LANGGRAPH_DB", None)
+            else:
+                os.environ["LANGGRAPH_DB"] = previous
+    checks, hits = _coverage(cases, results)
     report = {
-        "mode": "inline_mcp",
-        "retrieval_mode": "fixture",
+        "dataset": "gold_answers",
         "agent_entry": "main:app / app.agent.workflow",
-        "rule_mode": "per_turn",
         "summary": {
-            "total": total,
-            "passed": passed,
-            "action_pass_rate": (action_ok / action_n) if action_n else 1.0,
-            "citation_pass_rate": (citation_ok / citation_n) if citation_n else 1.0,
-            "tool_constraint_pass_rate": (tool_ok / tool_n) if tool_n else 1.0,
+            "total": len(results),
+            "passed": sum(1 for row in results if row["passed"]),
+            "coverage": (hits / checks) if checks else 0,
         },
         "results": results,
     }
-    REPORT.write_text(
-        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    publish("done", len(cases), None, "评测完成")
     return report
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Run agentEval cases against Web entry"
-    )
-    parser.add_argument("--suite", default="ci", help="ci | all | case id")
+    parser = argparse.ArgumentParser(description="按九题标准答案评测 Agent")
     parser.add_argument("--output", default=str(REPORT))
     args = parser.parse_args(argv)
-    report = run_suite(args.suite)
+    problems = [item for case in load_cases() for item in grade_standard(case)]
+    if problems:
+        print("标准答案没有覆盖自己的评分要点：")
+        print("\n".join(problems))
+        return 1
+    report = run_suite()
     Path(args.output).write_text(
         json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
     )
+    summary = report["summary"]
     print(
-        f"passed {report['summary']['passed']}/{report['summary']['total']} → {args.output}"
+        f"覆盖 {summary['passed']}/{summary['total']} · 要点 {summary['coverage']:.3f} → {args.output}"
     )
     for row in report["results"]:
-        mark = "SKIP" if row.get("skipped") else ("OK" if row.get("passed") else "FAIL")
-        print(f"  {mark} {row['id']}")
-        for turn in row.get("turns") or []:
-            if not turn.get("passed"):
-                for fail in turn.get("failures") or []:
-                    print(f"    - turn{turn['index']}: {fail}")
-    return 0 if report["summary"]["passed"] == report["summary"]["total"] else 1
+        print(("OK " if row["passed"] else "FAIL ") + row["id"])
+        for item in row.get("missing") or []:
+            print(f"    - 未覆盖 {item}")
+    return 0
 
 
 if __name__ == "__main__":

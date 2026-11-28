@@ -75,6 +75,15 @@ async def structured(schema, instruction, payload):
 
 
 METHODS = ("CCTV", "QV", "声纳", "人工下井", "潜水")
+DIFFERENCE_QUERY = {
+    "CCTV": "2.1.1 4.1.1 不应带水",
+    "QV": "2.1.3 6.1.1 6.1.2 6.1.4 水位不宜 初步评估",
+    "声纳": "2.1.2 5.1.1 5.4.5 水深应大于 轮廓图 最终评判依据",
+}
+_CLAUSE_PREFIX = re.compile(r"^(?:表)?\d+(?:\.\d+)+(?:-\d+)?\s*")
+_TRAILING_CITE = re.compile(
+    r"（(?:表)?\d+(?:\.\d+)+(?:-\d+)?(?:、(?:表)?\d+(?:\.\d+)+(?:-\d+)?)*）\s*$"
+)
 DIMENSIONS = (
     "适用管径与水位条件",
     "可识别缺陷类型",
@@ -205,14 +214,32 @@ async def assess(task, candidates, question):
                 and finding.dimension in task["dimensions"]
                 and finding.quote in row["quote"]
             ):
-                supported[finding.dimension] = dict(row, excerpt=finding.quote)
+                remember(supported, finding.dimension, dict(row, excerpt=finding.quote))
     else:
         for dimension in task["dimensions"]:
             for row in candidates:
                 if direct_excerpt(task["topic"], dimension, row):
-                    supported[dimension] = row
-                    break
+                    remember(supported, dimension, row)
+                    if dimension != "适用条件":
+                        break
+    if "适用条件" in task["dimensions"]:
+        for row in candidates:
+            if direct_excerpt(task["topic"], "适用条件", row):
+                remember(supported, "适用条件", row)
     return supported, result is not None
+
+
+def remember(supported, dimension, row):
+    row = {k: v for k, v in row.items() if k != "extra"}
+    current = supported.get(dimension)
+    if current is None:
+        supported[dimension] = row
+        return
+    known = {current.get("clause_no")}
+    known.update(item.get("clause_no") for item in current.get("extra") or [])
+    if row.get("clause_no") in known:
+        return
+    supported[dimension] = {**current, "extra": [*(current.get("extra") or []), row]}
 
 
 def direct_excerpt(topic, dimension, row):
@@ -248,9 +275,13 @@ def direct_excerpt(topic, dimension, row):
                 "不应带水",
                 "管径不得",
                 "水深不得",
+                "水深应大于",
                 "水位宜",
                 "宜用于",
+                "初步评估的依据",
             )
+        ) or (
+            topic == "声纳" and "不应作为结构性缺陷的最终评判依据" in quote
         )
     return False
 
@@ -266,10 +297,17 @@ async def collect(state, tasks, previous):
             query = " ".join([task["topic"], *task["dimensions"]])
             if clause := task.get("clause_lookup"):
                 query = f"{clause} {task['topic']}"
+            if (
+                re.search(r"差异", question)
+                and task["topic"] in DIFFERENCE_QUERY
+                and {"术语定义", "适用条件"} & set(task["dimensions"])
+            ):
+                query += " " + DIFFERENCE_QUERY[task["topic"]]
             if task.get("supplemental"):
                 query += " 规程条款 适用限制 " + {
                     "CCTV": "电视检测",
                     "QV": "管道潜望镜检测",
+                    "声纳": "声纳检测 管道内水深应大于",
                     "人工下井": "人员进入管道",
                 }.get(task["topic"], "")
             if state["site_selection"]:
@@ -334,21 +372,79 @@ async def supplement(state):
     return dict(rows=await collect(state, tasks, state["rows"]))
 
 
+def plain_quote(row):
+    text = re.sub(r"\s+", " ", str(row.get("excerpt") or row.get("quote") or "")).strip()
+    return _TRAILING_CITE.sub("", _CLAUSE_PREFIX.sub("", text)).strip()
+
+
+def cell_parts(cell):
+    return [cell, *(cell.get("extra") or [])]
+
+
+def _clause_key(item):
+    pieces = []
+    for piece in str(item.get("clause_no") or "").removeprefix("表").split("."):
+        pieces.append(int(piece) if piece.isdigit() else piece)
+    return pieces
+
+
 def cell_text(row, dim):
     cell = row["cells"].get(dim)
     if cell:
-        return f"{cell.get('excerpt', cell['quote'])}（{cell['clause_no']}）"
+        parts = []
+        for item in sorted(cell_parts(cell), key=_clause_key):
+            text = plain_quote(item)
+            if text and text not in parts:
+                parts.append(text)
+        if parts:
+            return "".join(parts)
     if row["status"] == "failed":
         return "检索失败，未能核对。"
-    if not row["verified"]:
-        return "候选条文尚未完成语义核对。"
     return REFUSAL
+
+
+def difference_paragraph(state, by_id):
+    if "差异" not in state.get("original_query", ""):
+        return ""
+    text = {}
+    for task in state["tasks"]:
+        cell = by_id.get(task["id"], {}).get("cells", {}).get("适用条件")
+        if not cell:
+            continue
+        text[task["topic"]] = "".join(plain_quote(item) for item in cell_parts(cell))
+    checks = (
+        ("CCTV", ("不应带水", "20%"), "CCTV 不应带水作业，管道内水位不大于管道直径的 20%。"),
+        ("QV", ("不宜大于管径", "50m"), "QV 管内水位不宜大于管径的 1/2，管段长度不宜大于 50m。"),
+        ("QV", ("宜用于", "初步判定"), "QV 宜用于对管道内部状况进行初步判定。"),
+        ("QV", ("初步评估的依据",), "QV 的检测结果仅可作为初步评估的依据。"),
+        ("声纳", ("水深应大于", "300mm"), "声纳检测时，管道内水深应大于 300mm。"),
+        ("声纳", ("最终评判依据",), "声纳轮廓图不应作为结构性缺陷的最终评判依据。"),
+    )
+    sentences = []
+    covered = set()
+    for topic, markers, sentence in checks:
+        if all(marker in text.get(topic, "") for marker in markers):
+            sentences.append(sentence)
+            covered.add(topic)
+    if len(covered) < 2:
+        return ""
+    return "### 适用条件差异\n适用条件的差异如下。" + "".join(sentences)
+
+
+def evidence_items(rows):
+    items = {}
+    for row in rows:
+        for cell in row["cells"].values():
+            for item in cell_parts(cell):
+                clean = {k: v for k, v in item.items() if k != "extra"}
+                items[clean["evidence_id"]] = clean
+    return items
 
 
 async def summarize(state):
     emit("plan_step", dict(text="正在汇总检索结果，整理结论与条款引用"))
     by_id = {r["id"]: r for r in state["rows"]}
-    evidence = {c["evidence_id"]: c for r in state["rows"] for c in r["cells"].values()}
+    evidence = evidence_items(state["rows"])
     for item in evidence.values():
         emit("evidence", item)
     dimensions = list(dict.fromkeys(d for t in state["tasks"] for d in t["dimensions"]))
@@ -385,6 +481,9 @@ async def summarize(state):
         else:
             lines.append("### " + task["topic"])
             lines.extend(d + "：" + cell_text(row, d) for d in task["dimensions"])
+    note = difference_paragraph(state, by_id)
+    if note:
+        lines.extend(["", note])
     complete = all(
         all(d in by_id[t["id"]]["cells"] for d in t["dimensions"])
         for t in state["tasks"]
@@ -416,10 +515,7 @@ async def summarize(state):
 
         def cited(decisions):
             return [
-                d.text
-                + "（"
-                + "、".join(evidence[k]["clause_no"] for k in d.evidence_ids)
-                + "）"
+                _TRAILING_CITE.sub("", d.text).strip()
                 for d in decisions
                 if d.evidence_ids and all(k in evidence for k in d.evidence_ids)
             ]

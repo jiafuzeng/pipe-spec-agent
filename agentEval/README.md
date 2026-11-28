@@ -1,30 +1,9 @@
 # agentEval
 
-按 `specs/05-testing/agent-eval-tdd.md` 做 Agent 层 TDD。执行器调用与 Web 相同的 `main:app` 入口。
-
-## 命令
+验证集只有 `gold_answers.json`：任务书九题的标准答案。执行器调用与 Web 相同的入口，按标准答案里的要点判断实际回答是否覆盖。
 
 ```bash
-# CI：ci=true 用例（默认进程内 MCP + 必要时 RULE_FIXTURE）
-.venv/bin/python -m agentEval.run --suite ci
-
-# 全部（含非 CI；题 9 等 blocked 会 skip）
-.venv/bin/python -m agentEval.run --suite all
+.venv/bin/python -m agentEval
 ```
 
-报告写到 `agentEval/last_report.json`，也可通过 `GET /api/v1/evaluations/agent` 读取。
-
-## 文件
-
-| 文件 | 作用 |
-|---|---|
-| `agent_cases.json` | 唯一机器契约 |
-| `agent_validation.json` | 题面与人工 acceptance |
-| `fixtures/rules/` | `RULE_FIXTURE=1` 夹具 |
-| `run.py` | 执行器与判分 |
-
-## 门禁
-
-1. 先红灯再实现（当前执行器已能出报告）。  
-2. 夹具变绿须标 `rule_mode`；正式包走 `008` 双审。  
-3. 禁止另写一套对话逻辑。
+报告写到 `agentEval/last_report.json`，页面通过 `GET /api/v1/evaluations/agent` 读取。标准答案本身由 `GET /api/v1/evaluations/agent/standards` 提供。

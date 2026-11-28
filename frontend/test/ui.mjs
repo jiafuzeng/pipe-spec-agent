@@ -26,7 +26,63 @@ const chunks = [
     },
   },
 ];
+let agentProgress = {
+  status: "idle",
+  active: false,
+  index: 0,
+  total: 9,
+  id: "",
+  title: "",
+  phase: "",
+  finished: [],
+};
+let runPolls = 0;
 window.fetch = async (url, opts = {}) => {
+  if (url.includes("/evaluations/agent/standards")) {
+    return Response.json(JSON.parse(readFileSync("../agentEval/gold_answers.json", "utf8")));
+  }
+  if (url.includes("/evaluations/agent/runs")) {
+    agentProgress = {
+      status: "running",
+      active: true,
+      index: 1,
+      total: 9,
+      id: "SPEC-01",
+      title: "编制目的与适用范围",
+      phase: "第 1 轮",
+      finished: [],
+    };
+    runPolls = 0;
+    return Response.json(agentProgress);
+  }
+  if (url.includes("/evaluations/agent/progress")) {
+    if (agentProgress.status === "running") {
+      runPolls += 1;
+      if (runPolls > 1) {
+        agentProgress = {
+          ...agentProgress,
+          status: "done",
+          active: false,
+          index: 9,
+          phase: "评测完成",
+        };
+      }
+    }
+    return Response.json(agentProgress);
+  }
+  if (url.includes("/evaluations/agent")) {
+    return Response.json({
+      dataset: "gold_answers",
+      agent_entry: "test",
+      summary: { passed: 1, total: 9, coverage: 0.2 },
+      results: [{
+        id: "SPEC-01",
+        passed: false,
+        missing: ["附属构筑物"],
+        turns: [{ index: 0, passed: false, answer: "只写了编制目的", missing: ["附属构筑物"], forbidden: [], chart_failure: "" }],
+      }],
+    });
+  }
   if (url.includes("/evaluations/rag")) return Response.json(JSON.parse(readFileSync("../ragEval/hybrid_scores.json", "utf8")));
   if (url.endsWith("/limits"))
     return Response.json({
@@ -209,5 +265,31 @@ filter.dispatchEvent(new window.Event("change", { bubbles: true }));
 await tick();
 assert.equal(doc.querySelectorAll(".eval-case").length, 2);
 assert.match(doc.querySelector(".eval-case").textContent, /库外题 · 不计分/);
+window.location.hash = "agentEval";
+window.dispatchEvent(new window.Event("hashchange"));
+for (let i = 0; i < 20 && doc.querySelectorAll(".gold-case").length < 9; i++) await tick();
+assert.equal(doc.querySelectorAll(".gold-case").length, 9);
+assert.match(doc.querySelector(".eval-page").textContent, /任务书九题标准答案/);
+assert.match(doc.querySelector(".eval-page").textContent, /6\.25/);
+assert.match(doc.querySelector(".eval-page").textContent, /粉砂层/);
+doc.querySelector(".gold-case").open = true;
+await tick();
+assert.match(doc.querySelector(".gold-case .eval-pane.standard .reply-md").textContent, /加强城镇排水管道检测管理/);
+assert.ok(doc.querySelector(".gold-case .eval-pane.result.fail"));
+assert.match(doc.querySelector(".gold-case .eval-pane.result").textContent, /只写了编制目的/);
+assert.ok(doc.querySelector(".gold-case .fail-miss"));
+assert.match(doc.querySelector(".gold-case").textContent, /未覆盖：附属构筑物/);
+assert.doesNotMatch(doc.querySelector(".eval-page").textContent, /合约执行结果|工具次数/);
+[...doc.querySelectorAll("button")].find((b) => b.textContent.includes("重新评测")).click();
+for (let i = 0; i < 30 && !doc.querySelector(".eval-progress"); i++) await tick();
+assert.match(doc.querySelector(".eval-progress").textContent, /已完成 0 \/ 9/);
+assert.match(doc.querySelector(".eval-progress").textContent, /正在评测第 1 题 编制目的与适用范围/);
+assert.match(doc.querySelector(".eval-progress").textContent, /第 1 轮/);
+assert.match(doc.querySelector(".gold-case").textContent, /进行中/);
+assert.equal(doc.querySelector(".pagehead button").disabled, true);
+await new Promise((r) => setTimeout(r, 1200));
+await tick();
+assert.equal(doc.querySelector(".eval-progress"), null);
+assert.match(doc.querySelector(".eval-metrics").textContent, /1 \/ 9/);
 await window.happyDOM.abort();
 await window.close();

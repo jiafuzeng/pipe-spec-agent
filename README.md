@@ -79,4 +79,4 @@ HTTP 路由位于 `app/server/routes/`，主图在 `app/agent/graph.py` 装配�
 
 单独部署 MCP 可在其目录执行 `pip install .` 后运行 `pipe-assessment-mcp`，或用该目录作为 Docker 构建上下文。外部计算服务的地址通过后端 `MCP_URL` 指定。只启动问答应用和前端时执行 `docker compose up --build`。备份时还需保存 Agent 的 SQLite 文件和 MCP 自己的结果目录。表格、指标曲线和选型图均由前端渲染，历史图片仍可通过原资源接口读取。
 
-执行 `.venv/bin/python -m agentEval --suite all` 验证共同执行入口。评测使用受控条款和临时数据库。每轮报告列出规则来源和版本，可通过 `GET /api/v1/evaluations/agent` 读取。生产计算仍依赖经双人审核的规则包。设置 `AGENT_MODEL_ENABLED=0` 可禁用模型辅助意图和槽位抽取，证据复核单独由 `EVIDENCE_LLM_VERIFY` 控制。
+执行 `.venv/bin/python -m agentEval`，按 `agentEval/gold_answers.json` 的九题标准答案检查回答是否覆盖要点。报告可通过 `GET /api/v1/evaluations/agent` 读取。生产计算仍依赖经双人审核的规则包。设置 `AGENT_MODEL_ENABLED=0` 可禁用模型辅助意图和槽位抽取，证据复核单独由 `EVIDENCE_LLM_VERIFY` 控制。
