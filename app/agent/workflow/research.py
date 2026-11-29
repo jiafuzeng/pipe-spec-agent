@@ -631,6 +631,13 @@ async def summarize(state):
                 outcome="partial",
                 selection=[],
             )
+        if any(r["status"] == "failed" for r in state["rows"]):
+            return dict(
+                draft_answer="检索失败，未能核对。",
+                evidence=[],
+                outcome="blocked",
+                selection=[],
+            )
         return dict(draft_answer=REFUSAL, evidence=[], outcome="blocked", selection=[])
     for item in evidence.values():
         emit("evidence", item)
