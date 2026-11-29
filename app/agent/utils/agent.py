@@ -21,7 +21,7 @@ def build_search_agent(*, intent: str, label: str, search_query: str):
             base_url=settings.CHAT_BASE_URL,
             temperature=0,
             timeout=settings.CHAT_TIMEOUT,
-            max_retries=0,
+            max_retries=settings.CHAT_RETRIES,
             callbacks=chat_callbacks(),
         ),
         tools=[search_clauses_tool],

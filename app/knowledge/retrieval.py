@@ -127,6 +127,7 @@ def search_indexes(root, indexes, query, limit, *, review_status, lexical_only=F
     from rank_bm25 import BM25Okapi
 
     candidates = {}
+    sources = {}
     for row in indexes:
         config = json.loads(row["config"])
         if not lexical_only and (
@@ -161,6 +162,7 @@ def search_indexes(root, indexes, query, limit, *, review_status, lexical_only=F
             clause = meta.get("clause_no")
             if not clause:
                 continue
+            sources[key] = (text, meta, config, row)
             spans = citation_spans(text, clause, meta.get("page_pdf"))
             exact = any(
                 clause_mentioned(span["clause"], query)
@@ -202,9 +204,51 @@ def search_indexes(root, indexes, query, limit, *, review_status, lexical_only=F
         scores = reranker().predict([(query, r["quote"]) for r in results])
         for r, score in zip(results, scores):
             r["reranker_score"] = float(score)
-    return sorted(
+    ranked = sorted(
         results, key=lambda r: (r["exact"], r["reranker_score"]), reverse=True
     )[:limit]
+    return _complete_clauses(ranked, sources, limit, review_status)
+
+
+def _complete_clauses(ranked, sources, limit, review_status):
+    """条款正文被切片拆开时，把同条款的其余片段一起返回，避免定义或列表被截断。"""
+    seen = {row["evidence_id"] for row in ranked}
+    extra = []
+    for row in ranked:
+        clause = row.get("clause_no")
+        if not clause:
+            continue
+        for key, (text, meta, config, job) in sources.items():
+            if key in seen or meta.get("clause_no") != clause:
+                continue
+            seen.add(key)
+            extra.append(
+                dict(
+                    evidence_id=key,
+                    quote=text,
+                    citation_spans=citation_spans(text, clause, meta.get("page_pdf")),
+                    clause_no=clause,
+                    exact=False,
+                    bm25_score=0.0,
+                    vector_distance=None,
+                    retrieval_sources=["clause"],
+                    chapter=meta.get("section_path"),
+                    content_type=meta.get("content_type"),
+                    docmind_layout_ids=meta.get("docmind_layout_ids"),
+                    page_pdf=meta.get("page_pdf"),
+                    page_printed=None,
+                    document_name=config.get("original_filename")
+                    or config.get("title")
+                    or "",
+                    source_hash=job["source"],
+                    review_status=review_status,
+                    job_id=job["id"],
+                )
+            )
+            if len(extra) >= limit:
+                return ranked + extra
+    return ranked + extra
+
 
 def search_approved_lexical(query, limit=5):
     """外部召回不可用时仅搜索注册表选中的已审核正文。"""

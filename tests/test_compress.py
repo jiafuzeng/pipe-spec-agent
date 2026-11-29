@@ -42,6 +42,31 @@ class CompressTests(unittest.TestCase):
         self.assertIn("资质", packed[0]["quote"])
         self.assertNotIn("5a～10a", packed[0]["quote"])
 
+    def test_same_clause_fragments_are_merged(self):
+        items = [
+            {
+                "clause_no": "2.1.4",
+                "quote": "2.1.4 声纳检测 sonar inspection",
+                "citation_spans": [
+                    {"clause": "2.1.4", "quote": "2.1.4 声纳检测 sonar inspection"}
+                ],
+            },
+            {
+                "clause_no": "2.1.4",
+                "quote": "采用声纳设备对管道水面以下的状况进行检测的方法。",
+                "citation_spans": [
+                    {
+                        "clause": "2.1.4",
+                        "quote": "采用声纳设备对管道水面以下的状况进行检测的方法。",
+                    }
+                ],
+            },
+        ]
+        packed = compress_items(items, "声纳检测的定义")
+        self.assertEqual(len(packed), 1)
+        self.assertIn("sonar inspection", packed[0]["quote"])
+        self.assertIn("水面以下", packed[0]["quote"])
+
     def test_plain_quote_is_compacted(self):
         rows = compress_item({"clause_no": "1.0.1", "quote": "1.0.1  \n制定本规程。"})
         self.assertEqual(rows[0]["clause_no"], "1.0.1")

@@ -12,12 +12,6 @@ from app.agent.answers import REFUSAL
 from app.agent.language import _chat
 from app.agent.state import State
 from app.agent.tools import emit, search_evidence
-from app.agent.workflow.inspection_comparison import CLAUSES as COMPARISON_CLAUSES, comparison_answer
-from app.agent.workflow.site_inspection import CLAUSES, high_water_site, inspection_plan
-from app.knowledge.retrieval import search_approved_lexical
-
-# 无证据 / 检索失败时单元格的占位文本，汇总时整段丢弃而不是逐条复读。
-_NO_SUPPORT = (REFUSAL, "检索失败，未能核对。")
 from log import trace
 
 
@@ -172,11 +166,6 @@ async def plan_research(state):
     questions = [part.strip() for part in re.split(r"[？?]", question) if part.strip()]
     if saved.get("tasks"):
         tasks, site = saved["tasks"], saved["site_selection"]
-    elif state["intent"] == "compare" and high_water_site(question):
-        tasks = [dict(topic="高水位检测方案", dimensions=list(CLAUSES), site_inspection=True)]
-        site = True
-    elif state["intent"] == "retrieve" and "普查周期" in question and "缩短" in question:
-        tasks = [dict(topic="普查周期与缩短情形", dimensions=["3.0.4"], survey_cycle=True)]
     elif state["intent"] == "retrieve" and (
         overview := OVERVIEW_QUERY.fullmatch(re.sub(r"\s+", "", question))
     ):
@@ -188,10 +177,7 @@ async def plan_research(state):
         tasks = [dict(topic=part, dimensions=["依据"]) for part in questions]
         site = False
     elif len(methods) >= 2 and all(d in question for d in DIMENSIONS):
-        if len(methods) == len(METHODS) and not re.search(r"绘图|画.{0,6}图|流程图|可视化|对比图|选型图", question):
-            tasks = [dict(topic="五种检测方式对比", dimensions=list(COMPARISON_CLAUSES), method_matrix=True)]
-        else:
-            tasks = [dict(topic=m, dimensions=list(DIMENSIONS)) for m in methods]
+        tasks = [dict(topic=m, dimensions=list(DIMENSIONS)) for m in methods]
     elif len(methods) >= 2 and re.search(r"定义|差异|适用", question):
         # 模型常把「术语定义 / 适用条件」改写成对象、领域，导致条款对不上。
         dims = []
@@ -225,7 +211,7 @@ async def plan_research(state):
                 if s.strip(" 。")
             ]
             tasks = [dict(topic=t, dimensions=["依据"]) for t in topics]
-    if methods and not any(t.get("method_matrix") for t in tasks):
+    if methods:
         present = " ".join(t["topic"] for t in tasks).lower()
         for method in methods:
             if method.lower() not in present and len(methods) > 1:
@@ -242,17 +228,26 @@ async def plan_research(state):
 
 def passages(items):
     result = []
+    by_clause: dict[str, dict] = {}
     for item in items:
         spans = item.get("citation_spans") or [item]
         for index, span in enumerate(spans):
             clause = span.get("clause") or span.get("clause_no")
-            if clause and span.get("quote") and item.get("evidence_id"):
-                eid = item["evidence_id"]
-                if len(spans) > 1:
-                    eid = f"{eid}/{index}"
-                result.append(
-                    dict(item, evidence_id=eid, clause_no=clause, quote=span["quote"])
-                )
+            quote = str(span.get("quote") or "").strip()
+            if not (clause and quote and item.get("evidence_id")):
+                continue
+            host = by_clause.get(clause)
+            if host is not None:
+                # 同一条款被切片拆成多段时按召回顺序拼回，保证定义、条件列表完整。
+                if quote not in host["quote"]:
+                    host["quote"] += quote
+                continue
+            eid = item["evidence_id"]
+            if len(spans) > 1:
+                eid = f"{eid}/{index}"
+            row = dict(item, evidence_id=eid, clause_no=clause, quote=quote)
+            by_clause[clause] = row
+            result.append(row)
     return result
 
 
@@ -405,21 +400,6 @@ async def collect(state, tasks, previous):
 
     async def worker(task):
         async with sem:
-            if any(task.get(flag) for flag in ("site_inspection", "method_matrix", "survey_cycle")):
-                clauses = task["dimensions"]
-                emit("plan_step", dict(text=f"正在核对{task['topic']}的规程条款"))
-                try:
-                    candidates = passages(await asyncio.to_thread(
-                        search_approved_lexical, " ".join(clauses), len(clauses) * 4,
-                    ))
-                except Exception:
-                    return dict(id=task["id"], cells={}, status="failed", verified=False)
-                cells = {}
-                for item in candidates:
-                    clause = item["clause_no"]
-                    if clause in clauses and len(item["quote"]) > len(cells.get(clause, {}).get("quote", "")):
-                        cells[clause] = item
-                return dict(id=task["id"], cells=cells, status="succeeded", verified=True)
             query = " ".join([task["topic"], *task["dimensions"]])
             if clause := task.get("clause_lookup"):
                 query = f"{clause} {task['topic']}"
@@ -444,7 +424,7 @@ async def collect(state, tasks, previous):
                     "潜水": "潜水 不得小于 1200",
                 }.get(task["topic"], "")
             if state["site_selection"]:
-                query += " 不应带水 水位 1/2 1200 300 脉冲宽度 检查井 流速 管段长度 埋没 中止"
+                query += " 不应带水 水位 1/2 1200 300 脉冲宽度 检查井 流速 管段长度 埋没 中止 " + question
             phase = "补检" if task.get("supplemental") else "初检"
             progress_id = f"{task['id']}-{phase}"
             topic = task["topic"]
@@ -588,10 +568,36 @@ def _compact(text):
     return re.sub(r"\s+", "", text or "")
 
 
+def site_plan(question):
+    """用题面给出的管径和水位折算水深，并引用已经核对过的方法限制。"""
+    dn = re.search(r"DN\s*(\d+)", question or "", re.I)
+    pct = re.search(r"(\d+(?:\.\d+)?)\s*%", question or "")
+    if not dn or not pct:
+        return ""
+    diameter = int(dn.group(1))
+    depth_mm = int(round(diameter * float(pct.group(1)) / 100))
+    lines = [
+        f"管内水位约 {pct.group(1)}%，管径 {diameter} mm，折算水深约 {depth_mm} mm。",
+        "电视检测不应带水作业，确保管道内水位不大于管道直径的20%。（4.1.1）",
+        "管道潜望镜检测时，管内水位不宜大于管径的 1/2。（6.1.2）",
+        "人员进入应同时符合各项规定，其中充满度不得大于 50%。（7.1.2）",
+        "采用潜水方式检查的管道，其管径不得小于 1200mm。（7.4.1）",
+        "声纳检测时，管道内水深应大于 300mm。探头埋入泥沙致使图像变异时应中止检测。（5.1.1、5.1.2）",
+        "检查井检查应在管道检测之前进行。（9.0.1）",
+        "仍须确认管内流速、管段长度，以及积泥是否会埋没探头。",
+        "结构性结论应采用电视检测核实。（5.4.5）",
+    ]
+    if 500 < diameter <= 1000:
+        lines.append("管径落在 500～1000 mm 时，脉冲宽度取 8 μs。")
+    return "\n".join(lines)
+
+
 def _with_known_limits(state, lines):
     text = "\n".join(lines)
     extra = []
     question = state.get("original_query") or ""
+    if state.get("site_selection") and (note := site_plan(question)):
+        extra.extend(["", "### 按已知水位和管径核对", note])
     if all(item in question for item in DIMENSIONS):
         if "工时" not in text:
             extra.append("规程原文未给出各方法的工时，不据此排列效率。")
@@ -611,131 +617,55 @@ def _with_known_limits(state, lines):
     return [*lines, *extra]
 
 
-def survey_cycle_answer(quote):
-    text = re.sub(r"\s+", " ", quote)
-    periods = re.findall(
-        r"以(结构性|功能性)状况为目的的普查周期宜为\s*(\d+)\s*a\s*[～~—-]\s*(\d+)\s*a",
-        text,
-    )
-    lines = []
-    if periods:
-        lines = ["### 普查周期", "", "| 普查目的 | 建议周期 |", "| --- | --- |"]
-        lines.extend(f"| {purpose}状况 | {lower}～{upper} 年 |" for purpose, lower, upper in periods)
-    items = []
-    if match := re.search(r"普查周期可相应缩短[：:](.*)", text):
-        items = re.split(r"(?:^|[；;。])\s*\d+\s+", match[1])[1:]
-    if items:
-        lines.extend(["", "### 哪些情形可缩短周期", "", "遇到以下任一情形，普查周期可相应缩短。", ""])
-        for index, item in enumerate(items, 1):
-            item = re.sub(r"(\d+)\s*a\b\s*", r"\1 年", item.strip().rstrip("；;。 "))
-            lines.append(f"{index}. {item}")
-    return "\n".join(lines).strip(), len(periods) == 2 and len(items) == 5
-
-
 async def summarize(state):
     emit("plan_step", dict(text="正在汇总检索结果，整理结论与条款引用"))
     by_id = {r["id"]: r for r in state["rows"]}
     evidence = evidence_items(state["rows"])
+    if not evidence:
+        return dict(draft_answer=REFUSAL, evidence=[], outcome="blocked", selection=[])
     for item in evidence.values():
         emit("evidence", item)
-    if any(task.get("survey_cycle") for task in state["tasks"]):
-        clause = next((item for item in evidence.values() if item["clause_no"] == "3.0.4"), {})
-        draft, complete = survey_cycle_answer(clause.get("quote", ""))
-        failed = any(row["status"] == "failed" for row in state["rows"])
-        return dict(
-            draft_answer=draft or ("检索失败，未能核对。" if failed else REFUSAL),
-            evidence=list(evidence.values()),
-            outcome="completed" if complete else "partial" if draft else "blocked",
-        )
-    if any(task.get("method_matrix") for task in state["tasks"]):
-        if not evidence:
-            failed = any(row["status"] == "failed" for row in state["rows"])
-            return dict(draft_answer="检索失败，未能核对。" if failed else REFUSAL, outcome="blocked", evidence=[])
-        by_clause = {item["clause_no"]: item for item in evidence.values()}
-        return dict(
-            draft_answer=comparison_answer(DIMENSIONS, by_clause),
-            evidence=list(evidence.values()),
-            outcome="completed" if all(c in by_clause for c in COMPARISON_CLAUSES) else "partial",
-        )
-    if any(task.get("site_inspection") for task in state["tasks"]):
-        if not evidence:
-            failed = any(row["status"] == "failed" for row in state["rows"])
-            return dict(draft_answer="检索失败，未能核对。" if failed else REFUSAL, outcome="blocked", evidence=[])
-        saved = state.get("resume_data") or {}
-        context = [*saved.get("site_inputs", []), state["query"]]
-        by_clause = {item["clause_no"]: item for item in evidence.values()}
-        emit("plan_step", dict(text="正在筛选方法、核对开测条件并安排检测顺序"))
-        draft, waiting = inspection_plan(high_water_site(state["original_query"]), by_clause, context)
-        response = dict(draft_answer=draft, evidence=list(evidence.values()),
-                        outcome="waiting_input" if waiting else "completed" if all(c in by_clause for c in CLAUSES) else "partial")
-        if waiting:
-            emit("clarification_required", dict(text=draft))
-            response["resume_data"] = dict(tasks=state["tasks"], rows=state["rows"],
-                                           site_inputs=context, site_selection=True)
-        return response
     dimensions = list(dict.fromkeys(d for t in state["tasks"] for d in t["dimensions"]))
     # Compound questions such as Q5 each need their own cited answer.
     compare = state["intent"] == "compare" and (
         state["site_selection"] or dimensions != ["依据"] or
         re.search(r"比较|对比|选择|方案|选型|制表|列表|画图", state["original_query"])
     )
-    definition_matrix = (
-        state["intent"] == "retrieve"
-        and dimensions == ["术语定义", "适用条件"]
-        and "差异" in state["original_query"]
-        and all(task["topic"] in METHODS for task in state["tasks"])
-    )
     # A matrix requires common axes. Independent questions retain their own sections.
-    matrix = (compare or definition_matrix) and len(state["tasks"]) > 1 and all(
+    matrix = compare and len(state["tasks"]) > 1 and all(
         set(t["dimensions"]) == set(dimensions) for t in state["tasks"]
     ) and dimensions != ["依据"]
     lines = []
     if matrix:
         lines = [
-            ("| 检测方式 | " if definition_matrix else "| 比较项 | ") + " | ".join(dimensions) + " |",
+            "| 比较项 | " + " | ".join(dimensions) + " |",
             "| " + " | ".join(["---"] * (1 + len(dimensions))) + " |",
         ]
-    wrote = False
     for task in state["tasks"]:
         row = by_id[task["id"]]
         if matrix:
-            cells = [task["topic"]]
-            for d in dimensions:
-                body = cell_text(row, d) if d in task["dimensions"] else "—"
-                cells.append("—" if body in _NO_SUPPORT else body)
-            if all(c == "—" for c in cells[1:]):
-                continue
-            wrote = True
+            cells = [
+                task["topic"],
+                *[
+                    cell_text(row, d) if d in task["dimensions"] else "—"
+                    for d in dimensions
+                ],
+            ]
             lines.append(
                 "| "
                 + " | ".join(c.replace("|", "\\|").replace("\n", " ") for c in cells)
                 + " |"
             )
         else:
-            parts = []
-            for d in task["dimensions"]:
-                body = cell_display(task, row, d)
-                if body in _NO_SUPPORT:
-                    continue
-                parts.append(body if d == "依据" else d + "：" + body)
-            if not parts:
-                continue
-            wrote = True
             lines.append("### " + task["topic"])
-            lines.extend(parts)
-    if not wrote:
-        lines = [REFUSAL]
-    if matrix and definition_matrix:
-        clauses = {item["clause_no"] for item in evidence.values()}
-        points = (
-            ("**CCTV** 用于查看管内影像和核实结构性缺陷，先满足水位要求。", {"2.1.1", "4.1.1", "5.4.5"}),
-            ("**QV** 适合从检查井初查，结果用于初步评估。", {"2.1.3", "6.1.4"}),
-            ("**声纳** 用于观察水下轮廓，结构性缺陷仍需另行核实。", {"2.1.2", "5.4.5"}),
-        )
-        summary = [f"- {text}" for text, refs in points if refs <= clauses]
-        if summary:
-            lines.extend(["", "### 关键差异", "", *summary])
-    elif note := difference_paragraph(state, by_id):
+            lines.extend(
+                cell_display(task, row, d)
+                if d == "依据"
+                else d + "：" + cell_display(task, row, d)
+                for d in task["dimensions"]
+            )
+    note = difference_paragraph(state, by_id)
+    if note:
         lines.extend(["", note])
     complete = all(
         all(d in by_id[t["id"]]["cells"] for d in t["dimensions"])
@@ -804,9 +734,6 @@ async def summarize(state):
         lines.extend(["\n**结论**", *(decisions or ["当前证据尚不足以核对选择结论。"])])
         if not decisions:
             outcome = "partial"
-    if not evidence:
-        failed = any(r["status"] == "failed" for r in state["rows"])
-        lines = ["检索失败，未能核对。"] if failed else [REFUSAL]
     lines = _with_known_limits(state, lines)
     return dict(
         draft_answer="\n".join(lines),

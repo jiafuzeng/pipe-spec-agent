@@ -51,7 +51,7 @@ def _chat() -> ChatOpenAI:
         base_url=settings.CHAT_BASE_URL,
         temperature=0,
         timeout=settings.CHAT_TIMEOUT,
-        max_retries=0,
+        max_retries=settings.CHAT_RETRIES,
         callbacks=chat_callbacks(),
     )
 

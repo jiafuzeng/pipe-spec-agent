@@ -76,6 +76,7 @@ function Compare({ standard, turn, round }) {
           {turn?.answer
             ? <div className="reply markdown"><div className="reply-md" dangerouslySetInnerHTML={{ __html: resultHtml }} /></div>
             : <p className="eval-empty">{turn ? "这一轮系统没有写出回答" : "还没有系统结果"}</p>}
+          {turn?.references?.length > 0 && <p className="eval-cite">回答引用：{listed(turn.references)}</p>}
           {(turn?.charts || []).map((chart, index) => (
             <AnswerChart key={chart.event_id ?? index} data={chart} events={[]} display={(text) => text} />
           ))}
@@ -224,12 +225,25 @@ export function AgentEval() {
           重新评测
         </button>
       </div>
+      {error && (
+        <p className="warning" role="alert">
+          {error}
+          <button type="button" onClick={() => setRevision((n) => n + 1)}>重试</button>
+        </p>
+      )}
+      {progress?.status === "failed" && !running && (
+        <p className="warning" role="alert">
+          {progress.error || "评测没有完成"}
+          <button type="button" onClick={() => setRevision((n) => n + 1)}>重试</button>
+        </p>
+      )}
       {running && (
         <div className="eval-progress" role="status">
           <p>{progressLine(progress)}</p>
           <div className="eval-bar" aria-hidden="true"><i style={{ width: `${percent}%` }} /></div>
         </div>
       )}
+      {shown?.knowledge_warning && <p className="warning">{shown.knowledge_warning}</p>}
       {summary && (
         <div className="eval-metrics">
           {[
@@ -257,18 +271,6 @@ export function AgentEval() {
           />
         ))}
       </section>
-      {error && (
-        <p className="warning" role="alert">
-          {error}
-          <button type="button" onClick={() => setRevision((n) => n + 1)}>重试</button>
-        </p>
-      )}
-      {progress?.status === "failed" && !running && (
-        <p className="warning" role="alert">
-          {progress.error || "评测没有完成"}
-          <button type="button" onClick={() => setRevision((n) => n + 1)}>重试</button>
-        </p>
-      )}
       {!shown && !error && !running && <p role="status">正在读取评测报告…</p>}
       {shown && !gold && <p>已有报告不是按这九题标准答案评测的。重新评测后会按标准答案覆盖要点。</p>}
       {gold && !shown.summary?.total && <p>还没有评测结果。重新评测时，这里会显示做到哪一题。</p>}

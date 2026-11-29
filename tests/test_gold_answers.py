@@ -1,5 +1,7 @@
 import json
+import os
 import subprocess
+import sys
 import threading
 import unittest
 from decimal import Decimal
@@ -10,7 +12,7 @@ from unittest.mock import patch
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from agentEval.run import grade_standard, load_cases
+from agentEval.run import grade_standard, load_cases, main
 from app.server.routes import evaluations
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -93,6 +95,47 @@ class GoldAnswerTests(unittest.TestCase):
             [row["id"] for row in response.json()["cases"]],
             [f"SPEC-{i:02d}" for i in range(1, 10)],
         )
+
+    def test_unpublished_index_still_evaluates_each_case(self):
+        def ask(client, case, on_turn):
+            return {"id": case["id"], "passed": False, "turns": []}
+
+        with TemporaryDirectory() as tmp:
+            report = Path(tmp) / "report.json"
+            with (
+                patch.dict(os.environ, KNOWLEDGE_DIR=tmp),
+                patch("agentEval.run.REPORT", report),
+                patch("agentEval.run.PROGRESS", Path(tmp) / "progress.json"),
+                patch("agentEval.run._ask", side_effect=ask) as asked,
+            ):
+                self.assertEqual(main([]), 0)
+            data = json.loads(report.read_text())
+            self.assertEqual(asked.call_count, 9)
+            self.assertIn("没有已发布", data["knowledge_warning"])
+
+    def test_agent_eval_package_entrypoint(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "agentEval", "--help"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("--output", result.stdout)
+
+    def test_web_worker_records_invalid_standard_without_exiting(self):
+        from agentEval.worker import run
+        from agentEval.run import read_progress
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch("agentEval.run.PROGRESS", Path(tmp) / "progress.json"),
+            patch("agentEval.run.grade_standard", return_value=["SPEC-01 缺少评分要点"]),
+        ):
+            run()
+            progress = read_progress()
+        self.assertEqual(progress["status"], "failed")
+        self.assertIn("SPEC-01 缺少评分要点", progress["error"])
 
     def test_progress_shows_the_question_being_graded(self):
         started = threading.Event()

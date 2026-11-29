@@ -185,35 +185,30 @@ def _runner_alive() -> bool:
     return bool(thread and thread.is_alive())
 
 
-def _mark_failed(message: str) -> None:
-    from agentEval.run import read_progress, write_progress
-
-    current = read_progress()
-    current["status"] = "failed"
-    current["phase"] = "评测没有完成"
-    current["error"] = message
-    current.pop("active", None)
-    write_progress(current)
-
-
 def _execute_agent_eval() -> None:
+    from agentEval.run import mark_failed
+
     try:
         completed = subprocess.run(
-            [sys.executable, "-m", "agentEval"],
+            [sys.executable, "-m", "agentEval.worker"],
             cwd=_agent_dir().parent,
             check=False,
             timeout=900,
             capture_output=True,
         )
     except subprocess.TimeoutExpired:
-        _mark_failed("评测超时")
+        mark_failed("评测超时")
         return
     except OSError as exc:
-        _mark_failed(str(exc))
+        mark_failed(str(exc))
         return
     if completed.returncode != 0:
+        from agentEval.run import read_progress
+
+        if read_progress().get("status") == "failed":
+            return
         detail = (completed.stderr or completed.stdout or b"").decode("utf-8", "replace").strip()
-        _mark_failed(detail.splitlines()[-1] if detail else "评测没有完成")
+        mark_failed(detail.splitlines()[-1] if detail else "评测没有完成")
 
 
 def _progress_payload() -> dict:

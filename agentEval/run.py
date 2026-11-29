@@ -126,26 +126,6 @@ def grade_standard(case: dict) -> list[str]:
     return problems
 
 
-def turn_text(events: list[dict]) -> str:
-    parts = []
-    for event in events:
-        kind = event.get("type")
-        if kind in {"answer", "clarification_required"} and event.get("text"):
-            parts.append(event["text"])
-        elif kind == "evidence":
-            parts.append(event.get("quote") or "")
-            parts.append(event.get("clause_no") or "")
-    return "\n".join(parts)
-
-
-def saw_chart(events: list[dict]) -> bool:
-    return any(
-        event.get("type") == "chart"
-        or (event.get("tool") == "plot_curve" and event.get("status") == "succeeded")
-        for event in events
-    )
-
-
 def messages_for(case: dict) -> list[str]:
     grade = case.get("grade") or [{}]
     messages = [case["query"]]
@@ -155,31 +135,33 @@ def messages_for(case: dict) -> list[str]:
 
 
 def score_events(case: dict, turns: list[list[dict]]) -> dict:
-    grade = case.get("grade") or []
+    grade = case["grade"]
+    messages = messages_for(case)
     observed = []
-    for index, events in enumerate(turns):
-        spec = grade[index] if index < len(grade) else {}
-        result = grade_turn(spec, turn_text(events), has_chart=saw_chart(events))
-        finals = [
-            event
-            for event in events
-            if event.get("type") == "answer" and event.get("text") and not event.get("partial")
-        ]
-        if not finals:
-            finals = [event for event in events if event.get("type") == "answer" and event.get("text")]
+    for index, (spec, events) in enumerate(zip(grade, turns, strict=True)):
+        final = [event for event in events if event.get("type") == "answer"
+                 and event.get("text") and not event.get("partial")]
+        cited = {key for event in final for key in event.get("citations", [])}
+        references = list(dict.fromkeys(
+            event["clause_no"] for event in events if event.get("type") == "evidence"
+            and event.get("evidence_id") in cited and event.get("clause_no")
+        ))
+        answers = [event["text"] for event in final]
+        if not answers:
+            answers = [event["text"] for event in events
+                       if event.get("type") == "clarification_required" and event.get("text")]
+        if not answers:
+            raise ValueError(f"第 {index + 1} 轮没有返回最终回答或追问")
+        answer = "\n".join(answers)
         charts = [event for event in events if event.get("type") == "chart"]
-        observed.append(
-            {
-                "index": index,
-                "message": messages_for(case)[index] if index < len(messages_for(case)) else "",
-                "answer": "\n".join(event["text"] for event in finals),
-                "charts": charts,
-                "missing": result["missing"],
-                "forbidden": result["forbidden"],
-                "chart_failure": result["chart_failure"],
-                "passed": result["passed"],
-            }
-        )
+        observed.append({
+            "index": index,
+            "message": messages[index],
+            "answer": answer,
+            "charts": charts,
+            "references": references,
+            **grade_turn(spec, "\n".join([answer, *references]), has_chart=bool(charts)),
+        })
     missing = [item for turn in observed for item in turn["missing"]]
     return {
         "id": case["id"],
@@ -192,7 +174,7 @@ def score_events(case: dict, turns: list[list[dict]]) -> dict:
 
 
 def _ask(client, case: dict, on_turn=None) -> dict:
-    session = client.post("/api/v1/sessions").json()["session_id"]
+    session = client.post("/api/v1/sessions").raise_for_status().json()["session_id"]
     captured = []
     for index, message in enumerate(messages_for(case), 1):
         if on_turn:
@@ -201,26 +183,34 @@ def _ask(client, case: dict, on_turn=None) -> dict:
             f"/api/v1/sessions/{session}/turns",
             json={"message": message, "subject_id": case["id"]},
         )
-        captured.append(
-            parse_sse(response.text)
-            if response.status_code == 200
-            else [{"type": "answer", "text": response.text}]
-        )
+        response.raise_for_status()
+        captured.append(parse_sse(response.text))
     return score_events(case, captured)
 
 
 def _coverage(cases: list[dict], results: list[dict]) -> tuple[int, int]:
     checks = hits = 0
-    by_id = {row["id"]: row for row in results}
-    for case in cases:
-        row = by_id[case["id"]]
-        for turn, spec in zip(row["turns"], case.get("grade") or []):
-            groups = spec.get("must") or []
-            checks += len(groups) + (1 if "chart" in spec else 0)
-            hits += len(groups) - len(turn["missing"])
-            if "chart" in spec and not turn["chart_failure"]:
-                hits += 1
+    for case, row in zip(cases, results, strict=True):
+        for index, spec in enumerate(case["grade"]):
+            count = len(spec.get("must", [])) + int("chart" in spec)
+            checks += count
+            if index < len(row["turns"]):
+                turn = row["turns"][index]
+                hits += count - len(turn["missing"]) - bool(turn["chart_failure"])
     return checks, hits
+
+
+def mark_failed(message: str) -> None:
+    current = read_progress()
+    current["status"] = "failed"
+    current["phase"] = "评测没有完成"
+    current["error"] = message
+    current.pop("active", None)
+    write_progress(current)
+
+
+class InvalidStandard(ValueError):
+    """标准答案与评分规则不一致。"""
 
 
 def run_suite() -> dict:
@@ -229,8 +219,13 @@ def run_suite() -> dict:
     from app.server.application import create_app
 
     cases = load_cases()
+    problems = [item for case in cases for item in grade_standard(case)]
+    if problems:
+        raise InvalidStandard("标准答案没有覆盖自己的评分要点：\n" + "\n".join(problems))
+    warning = knowledge_readiness_error()
+    if warning:
+        print(warning, file=sys.stderr)
     results = []
-    finished: list[dict] = []
 
     def publish(status: str, index: int, case: dict | None, phase: str) -> None:
         write_progress(
@@ -241,7 +236,7 @@ def run_suite() -> dict:
                 "id": case["id"] if case else "",
                 "title": (case or {}).get("title") or "",
                 "phase": phase,
-                "finished": list(finished),
+                "finished": results,
             }
         )
 
@@ -267,7 +262,6 @@ def run_suite() -> dict:
                             "turns": [],
                         }
                     results.append(row)
-                    finished.append(row)
                     publish("running", index, case, "已完成")
         finally:
             if previous is None:
@@ -285,24 +279,48 @@ def run_suite() -> dict:
         },
         "results": results,
     }
+    if warning:
+        report["knowledge_warning"] = warning
     REPORT.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     publish("done", len(cases), None, "评测完成")
     return report
+
+
+def knowledge_readiness_error() -> str | None:
+    from app import settings
+    from app.knowledge.registry import Registry, knowledge_root
+    from app.knowledge.source import PDF_SHA
+
+    jobs = Registry(knowledge_root()).jobs()
+    active = [row for row in jobs if row["state"] == "active_approved"]
+    if not active:
+        pending = [row for row in jobs if row["state"] == "built_pending_review"]
+        if pending and all(row["source"] != PDF_SHA for row in pending):
+            return "待审核索引的来源与指定规程 PDF 不一致。请在知识库上传 docs 目录中的 CJJ 181-2012 原始 PDF，构建索引并审核发布后重跑 Agent 评测。"
+        return "知识库没有已发布的规程索引。请审核并发布 text-embedding-3-small 索引后重跑 Agent 评测。"
+    for row in active:
+        config = json.loads(row["config"])
+        if (
+            config.get("embedding_profile_id") != settings.EMBEDDING_PROFILE
+            or config.get("embedding_model_version") != settings.EMBEDDING_MODEL_VERSION
+        ):
+            return "已发布索引与当前 embedding 配置不一致。请重建并审核发布 text-embedding-3-small 索引后重跑 Agent 评测。"
+    return None
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="按九题标准答案评测 Agent")
     parser.add_argument("--output", default=str(REPORT))
     args = parser.parse_args(argv)
-    problems = [item for case in load_cases() for item in grade_standard(case)]
-    if problems:
-        print("标准答案没有覆盖自己的评分要点：")
-        print("\n".join(problems))
+    try:
+        report = run_suite()
+    except InvalidStandard as exc:
+        print(exc, file=sys.stderr)
         return 1
-    report = run_suite()
-    Path(args.output).write_text(
-        json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    if Path(args.output).resolve() != REPORT.resolve():
+        Path(args.output).write_text(
+            json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+        )
     summary = report["summary"]
     print(
         f"覆盖 {summary['passed']}/{summary['total']} · 要点 {summary['coverage']:.3f} → {args.output}"

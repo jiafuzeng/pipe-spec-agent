@@ -82,19 +82,26 @@ def compress_items(items: list, query: str = "") -> list[dict]:
             score = _score(query, row["clause_no"], row["quote"]) if query else 1
             scored.append((score, dict(row, evidence_id=eid)))
     scored.sort(key=lambda pair: pair[0], reverse=True)
-    packed: list[dict] = []
-    seen: set[str] = set()
+    merged: dict[str, dict] = {}
+    order: list[str] = []
     for score, row in scored:
         clause = row["clause_no"]
-        if clause in seen:
+        if not clause:
             continue
-        if query and packed and score <= 0:
+        if query and order and score <= 0 and clause not in merged:
             continue
-        seen.add(clause)
-        packed.append(row)
-        if len(packed) >= _MAX_CLAUSES:
-            break
-    return packed
+        if clause not in merged:
+            if len(merged) >= _MAX_CLAUSES:
+                continue
+            merged[clause] = dict(row)
+            order.append(clause)
+            continue
+        # 同一条款被切片或版式块拆开时，把后续片段拼回去，避免定义、条件列表被截断。
+        quote = merged[clause]["quote"]
+        extra = row["quote"].strip()
+        if extra and extra not in quote:
+            merged[clause]["quote"] = quote + extra
+    return [merged[clause] for clause in order]
 
 
 def render_clauses(rows: list[dict]) -> str:

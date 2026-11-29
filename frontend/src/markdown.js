@@ -10,26 +10,10 @@ function escapeHtml(text) {
     .replace(/"/g, "&quot;");
 }
 
-function renderMath(tex, displayMode) {
-  return katex.renderToString(String(tex).trim(), {
-    displayMode,
-    throwOnError: false,
-    strict: "ignore",
-  });
-}
-
 function inlineMarkdown(text) {
-  return String(text)
-    .split(/(\$(?!\$)[^$\n]+\$|\\\([^)\n]+\\\))/g)
-    .map((part) => {
-      const math =
-        /^\$(?!\$)([^$\n]+)\$$/.exec(part) || /^\\\(([^)\n]+)\\\)$/.exec(part);
-      if (math) return renderMath(math[1], false);
-      return escapeHtml(part)
-        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-        .replace(/`([^`]+)`/g, "<code>$1</code>");
-    })
-    .join("");
+  return escapeHtml(text)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>");
 }
 
 function toLatex(body) {
@@ -51,53 +35,20 @@ function toLatex(body) {
 function formulaHtml(line) {
   let body = line.trim().replace(/。\s*$/, "");
   if (body.startsWith("**") && body.endsWith("**")) body = body.slice(2, -2).trim();
-  if (!body) return "";
   let note = "";
   const clause = /（([^）]+)）\s*$/.exec(body);
   if (clause) {
     note = clause[0];
     body = body.slice(0, -clause[0].length).trim();
   }
-  // 模型自带的 LaTeX 定界符：$$...$$ / \[...\] / $...$
-  const patterns = [/^\$\$([\s\S]+)\$\$$/, /^\\\[([\s\S]+)\\\]$/, /^\$(?!\$)([\s\S]+)\$$/];
-  for (const source of note ? [line.trim(), body] : [body]) {
-    for (const pattern of patterns) {
-      const math = pattern.exec(source);
-      if (!math || !math[1].trim()) continue;
-      const caption =
-        source === body && note ? `<figcaption>${escapeHtml(note)}</figcaption>` : "";
-      return `<figure class="formula">${renderMath(math[1], true)}${caption}</figure>`;
-    }
-  }
   if (!/^(?:当\s*)?(?:Smax|S|F|RI|MI|n)\s*=/.test(body) && !/^当\s*Smax/.test(body)) return "";
-  const math = renderMath(toLatex(body), true);
+  const math = katex.renderToString(toLatex(body), {
+    displayMode: true,
+    throwOnError: false,
+    strict: "ignore",
+  });
   const caption = note ? `<figcaption>${escapeHtml(note)}</figcaption>` : "";
   return `<figure class="formula">${math}${caption}</figure>`;
-}
-
-/** 把跨行 $$ ... $$ 合并成单行，交给 formulaHtml 统一渲染。 */
-function joinDisplayMath(source) {
-  const out = [];
-  let pending = null;
-  for (const line of String(source).split("\n")) {
-    const head = line.trim();
-    if (pending === null) {
-      if (head.startsWith("$$") && !(head.length > 4 && head.endsWith("$$"))) {
-        pending = head.slice(2);
-      } else {
-        out.push(line);
-      }
-      continue;
-    }
-    if (head.endsWith("$$")) {
-      out.push("$$" + pending.replace(/\n/g, " ") + " " + head.slice(0, -2) + "$$");
-      pending = null;
-    } else {
-      pending += "\n" + line;
-    }
-  }
-  if (pending !== null) out.push("$$" + pending.replace(/\n/g, " ") + "$$");
-  return out.join("\n");
 }
 
 /**
@@ -105,7 +56,7 @@ function joinDisplayMath(source) {
  * @returns {string}
  */
 export function renderMarkdown(source) {
-  const lines = joinDisplayMath(String(source || "").replace(/\r\n/g, "\n")).split("\n");
+  const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
   const html = [];
   let list = null; // { ordered: bool, items: string[] }
 

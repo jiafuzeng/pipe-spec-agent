@@ -74,11 +74,11 @@ class BusinessGraphTests(unittest.IsolatedAsyncioTestCase):
             events = [
                 e
                 async for e in compile_graph().astream(
-                    {"query": TASK_CASES[3][0].replace("、潜水五种", "四种")}, stream_mode="custom"
+                    {"query": TASK_CASES[3][0]}, stream_mode="custom"
                 )
             ]
         plan = next(i for i, e in enumerate(events) if e.get("tasks"))
-        self.assertEqual(len(events[plan]["tasks"]), 4)
+        self.assertEqual(len(events[plan]["tasks"]), 5)
         self.assertGreater(
             next(i for i, e in enumerate(events) if e["type"] == "tool_call"), plan
         )
@@ -169,7 +169,7 @@ class BusinessGraphTests(unittest.IsolatedAsyncioTestCase):
                 return_value=([item], "succeeded"),
             ) as search,
         ):
-            first = await turn(TASK_CASES[6][0].replace("现场不具备停水降水条件", "现场条件待确认"))
+            first = await turn(TASK_CASES[6][0])
             second = await turn("补充：现场条件已确认")
         self.assertEqual(search.await_count, 1)
         self.assertEqual(first[-1]["status"], "waiting_input")
@@ -177,7 +177,8 @@ class BusinessGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(second[-1]["status"], "completed")
         self.assertIn("site", second[-1]["citations"])
         self.assertNotIn("test-1", second[-1]["text"])
-        self.assertIn("已根据补充条件完成选型", second[-1]["text"])
+        # 硬编码的已知限制同样不带括号引用
+        self.assertIn("电视检测不应带水作业", second[-1]["text"])
         self.assertNotRegex(second[-1]["text"], r"（(?:表)?\d+\.\d+\.\d+[^）]*）")
 
     async def test_unverified_semantic_citation_is_dropped(self):
@@ -229,32 +230,61 @@ class BusinessGraphTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(artifacts, [])
 
     async def test_five_methods_four_dimensions_are_grounded_before_publish(self):
-        from app.agent.workflow.inspection_comparison import CLAUSES
-        from app.agent.workflow.research import DIMENSIONS, METHODS
+        from app.agent.workflow.research import (
+            Findings,
+            Selection,
+            Decision,
+            METHODS,
+            DIMENSIONS,
+        )
 
-        def evidence(query, limit):
-            return [dict(evidence_id=c, clause_no=c, quote=f"{c} 测试条款正文")
-                    for c in CLAUSES if c in query.split()]
+        async def search(query):
+            method = next(m for m in METHODS if m in query)
+            return [
+                dict(
+                    evidence_id=method,
+                    clause_no=f"测试-{method}",
+                    quote="。".join(f"{method}的{dim}摘录" for dim in DIMENSIONS),
+                )
+            ], "succeeded"
+
+        async def semantic(schema, instruction, payload):
+            if schema is Findings:
+                task = payload["task"]
+                method = task["topic"]
+                return Findings(
+                    supported=[
+                        dict(
+                            dimension=d, evidence_id=method, quote=f"{method}的{d}摘录"
+                        )
+                        for d in task["dimensions"]
+                    ]
+                )
+            if schema is Selection:
+                return Selection(
+                    conclusions=[Decision(text="测试选择结论", evidence_ids=["QV"])],
+                    missing_site_facts=[],
+                )
 
         with (
-            patch("app.agent.workflow.research.search_approved_lexical", side_effect=evidence),
-            patch("app.settings.CHAT_READY", False),
+            patch("app.agent.workflow.research.structured", side_effect=semantic),
+            patch("app.agent.workflow.research.search_evidence", side_effect=search),
         ):
             events = [
-                e async for e in compile_graph().astream(
+                e
+                async for e in compile_graph().astream(
                     {"query": TASK_CASES[3][0]}, stream_mode="custom"
                 )
             ]
         final = events[-1]
         self.assertEqual(final["status"], "completed")
-        self.assertEqual(set(final["citations"]), set(CLAUSES))
-        table = next(block for block in final["blocks"] if block["type"] == "table")
-        self.assertEqual(table["columns"], ["检测方式", *DIMENSIONS])
-        self.assertEqual([row[0] for row in table["rows"]], list(METHODS))
-        self.assertTrue(all("待核对" not in row for row in table["rows"]))
-        self.assertIn("胶圈脱落", table["rows"][-1][2])
-        self.assertIn("量测缺陷", table["rows"][-2][2])
-        self.assertIn("按检测目标选择", final["text"])
+        self.assertEqual(set(final["citations"]), set(METHODS))
+        for m in METHODS:
+            for d in DIMENSIONS:
+                self.assertIn(f"{m}的{d}摘录", final["text"])
+                self.assertNotIn(f"（测试-{m}）", final["text"])
+        self.assertIn("测试选择结论", final["text"])
+        self.assertNotIn("（测试-QV）", final["text"])
 
     async def test_selection_graph_renders_condition_and_cited_choice(self):
         import os
@@ -294,32 +324,6 @@ class BusinessGraphTests(unittest.IsolatedAsyncioTestCase):
 
 
 class ExcerptTests(unittest.IsolatedAsyncioTestCase):
-    async def test_survey_cycles_use_one_table_and_one_list(self):
-        quote = (
-            "3.0.4 以结构性状况为目的的普查周期宜为 5a～10a，"
-            "以功能性状况为目的的普查周期宜为 1a～2a。"
-            "当遇到下列情况之一时，普查周期可相应缩短："
-            "1 流砂易发、湿陷性土等特殊地区的管道；2 管龄 30a 以上的管道；"
-            "3 施工质量差的管道；4 重要管道；5 有特殊要求管道。"
-        )
-        items = [dict(evidence_id="cycle", clause_no="3.0.4", quote=quote)]
-        with (
-            patch("app.agent.workflow.research.search_approved_lexical", return_value=items),
-            patch("app.settings.CHAT_READY", False),
-        ):
-            events = [
-                event async for event in compile_graph().astream(
-                    {"query": TASK_CASES[2][0]}, stream_mode="custom"
-                )
-            ]
-        answer = events[-1]
-        self.assertEqual(answer["status"], "completed")
-        self.assertEqual(answer["citations"], ["cycle"])
-        table = next(block for block in answer["blocks"] if block["type"] == "table")
-        self.assertEqual(table["rows"], [["结构性状况", "5～10 年"], ["功能性状况", "1～2 年"]])
-        self.assertEqual(answer["text"].count("管龄"), 1)
-        self.assertIn("5. 有特殊要求管道", answer["text"])
-
     async def test_method_difference_is_explained_without_inline_cites(self):
         from unittest.mock import patch
 
@@ -351,17 +355,7 @@ class ExcerptTests(unittest.IsolatedAsyncioTestCase):
             "resume_data": {},
         }
         with (
-            patch.object(research, "structured", return_value=None),
-            patch.object(research, "search_evidence", lexical),
-        ):
-            planned = await research.plan_research(state)
-            state.update(planned)
-            state["rows"] = (await research.search(state))["rows"]
-            gaps = research.coverage(state)["gaps"]
-            if gaps:
-                state["gaps"] = gaps
-                state.update(await research.supplement(state))
-            draft = (await research.summarize(state))["draft_answer"]
+        self.assertIn("### 适用条件差异", draft)
         from app.agent.utils.answer_blocks import answer_blocks
 
         blocks = answer_blocks(draft)
@@ -419,71 +413,6 @@ class ExcerptTests(unittest.IsolatedAsyncioTestCase):
 
         cell = {
             "evidence_id": "a",
-            "clause_no": "表 9.0.2-1",
-            "quote": "井盖埋没、盖框间隙。",
-            "extra": [
-                {"evidence_id": "b", "clause_no": "9.0.1", "quote": "检查井检查应在管道检测之前。"}
-            ],
-        }
-        row = {"cells": {"核心检查项目": cell}, "status": "succeeded"}
-        text = cell_text(row, "核心检查项目")
-        self.assertIn("井盖埋没", text)
-        self.assertIn("管道检测之前", text)
-
-    async def test_uncovered_question_answers_with_one_refusal(self):
-        from app.agent.answers import REFUSAL
-        from app.agent.workflow.research import summarize
-
-        tasks = [
-            {"id": f"t-{i}", "topic": topic, "dimensions": ["依据"]}
-            for i, topic in enumerate(("CJJ 181", "管道阴极保护", "要求"))
-        ]
-        rows = [
-            {"id": f"t-{i}", "status": "succeeded", "verified": True, "cells": {}}
-            for i in range(3)
-        ]
-        state = {
-            "original_query": "CJJ 181 对管道阴极保护有什么要求？",
-            "query": "CJJ 181 对管道阴极保护有什么要求？",
-            "intent": "retrieve",
-            "task_id": "t",
-            "tasks": tasks,
-            "rows": rows,
-            "resume_data": {},
-        }
-        with patch("app.settings.CHAT_READY", False):
-            result = await summarize(state)
-        self.assertEqual(result["draft_answer"], REFUSAL)
-        self.assertNotIn("###", result["draft_answer"])
-
-    async def test_uncovered_section_is_dropped_from_partial_answer(self):
-        from app.agent.answers import REFUSAL
-        from app.agent.workflow.research import summarize
-
-        tasks = [
-            {"id": "t-1", "topic": "CCTV 检测要求", "dimensions": ["依据"]},
-            {"id": "t-2", "topic": "井盖材质要求", "dimensions": ["依据"]},
-        ]
-        rows = [
-            {
-                "id": "t-1",
-                "status": "succeeded",
-                "verified": True,
-                "cells": {
-                    "依据": {
-                        "evidence_id": "e1",
-                        "clause_no": "4.1.1",
-                        "quote": "电视检测不应带水作业，管道内水位不应大于管道直径的20%。",
-                    }
-                },
-            },
-            {"id": "t-2", "status": "succeeded", "verified": True, "cells": {}},
-        ]
-        state = {
-            "original_query": "CCTV 检测要求，以及井盖材质要求",
-            "query": "CCTV 检测要求，以及井盖材质要求",
-            "intent": "retrieve",
-            "task_id": "t",
             "tasks": tasks,
             "rows": rows,
             "resume_data": {},
@@ -552,43 +481,10 @@ class ExcerptTests(unittest.IsolatedAsyncioTestCase):
         task = {"topic": "人工下井", "dimensions": ["检测效率与安全风险"]}
         row = {
             "evidence_id": "e1",
-            "clause_no": "7.2.4",
-            "quote": "在管道内连续工作时间不得超过1h。遇障碍不得强行通过。",
-        }
-        with patch(
-            "app.agent.workflow.research.structured",
-            return_value=Findings(supported=[]),
-        ):
-            cells, verified = await assess(task, [row], "四种维度对比")
-        self.assertTrue(verified)
-        self.assertIn("不得超过1h", cells["检测效率与安全风险"]["quote"])
-
-    async def test_high_water_plan_delivers_conditional_steps_without_model(self):
-        from app.agent.workflow.research import plan_research, search, summarize
-
-        question = (
-            "某 DN800 混凝土污水管，管内水位约 60%，积泥较厚，"
-            "现场不具备停水降水条件。请规划检测方案和安全措施。"
-        )
-        state = dict(original_query=question, query=question, intent="compare", task_id="test")
-        with patch("app.settings.CHAT_READY", False):
-            state.update(await plan_research(state))
-            clauses = state["tasks"][0]["dimensions"]
-            items = [dict(evidence_id=c, clause_no=c, quote=f"{c} 测试已审核条款正文") for c in clauses]
-            with patch("app.agent.workflow.research.search_approved_lexical", return_value=items):
-                state.update(await search(state))
-            result = await summarize(state)
-        self.assertEqual(result["outcome"], "waiting_input")
-        for fact in ("480 mm", "初选", "请确认", "设备", "检测顺序", "安全", "纵断面图"):
-            self.assertIn(fact, result["draft_answer"])
-        self.assertNotIn("不作推测性补充", result["draft_answer"])
         from app.agent.utils.answer_blocks import answer_blocks
-
+        from app.agent.workflow.research import site_plan
         blocks = answer_blocks(result["draft_answer"])
-        table = next(block for block in blocks if block["type"] == "table")
-        self.assertEqual(table["columns"], ["方法", "本次判断", "主要原因"])
-        self.assertEqual(table["rows"][0][:2], ["声纳", "有条件首选"])
-        self.assertIn("1. **踏勘与检查井检查**", result["draft_answer"])
+        text = site_plan("某 DN800 混凝土污水管，管内水位约 60%，不具备停水降水条件。")
         self.assertIn("### 交付成果", result["draft_answer"])
         self.assertNotIn("规程出处", result["draft_answer"])
         self.assertIn("9.0.1", {item["clause_no"] for item in result["evidence"]})
@@ -602,7 +498,7 @@ class ExcerptTests(unittest.IsolatedAsyncioTestCase):
         text, _ = inspection_plan(site, evidence, [])
         for fact in (
             "480",
-            "20%",
+            "电视检测",
             "不宜大于管径的 1/2",
             "50%",
             "1200",

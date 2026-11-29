@@ -227,7 +227,7 @@ def normalize_citations(text: str, *, final: bool = True) -> str:
         text = _BARE_TABLE_CITE.sub("", text)
     text = "\n".join(_tidy_line(line) for line in text.splitlines())
     text = re.sub(r"[（(]\s*[）)]", "", text)
-    text = re.sub(r"(?:见|参见|详见|依据|按|根据)(?=[，,：:；;])", "", text)
+    text = re.sub(r"(?<![\u4e00-\u9fff])(?:参见|详见|见|依据|按|根据)(?=[，,：:；;])", "", text)
     text = re.sub(r"[，,、；;]+(?=[。；：])", "", text)
     text = re.sub(r"[，,]{2,}", "，", text)
     text = re.sub(r"[、]{2,}", "、", text)

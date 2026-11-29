@@ -364,7 +364,7 @@ function Turn({ turn, live, cited, selected, onCite, onSelect }) {
       data.code ||
       JSON.stringify(data, null, 2);
     const partial = data.partial === true;
-    const asMarkdown = data.format === "markdown" || /[*_`#$\-]/.test(String(raw));
+    const asMarkdown = data.format === "markdown" || /[*_`#\-]/.test(String(raw));
     return (
       <div className={"reply-block" + (partial ? " streaming" : "")} key={key}>
         <div

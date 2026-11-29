@@ -2,6 +2,16 @@
   "version": "2.0.0",
   "tasks": [
     {
+      "label": "运行 Agent 评测",
+      "type": "process",
+      "command": "${workspaceFolder}/.venv/bin/python",
+      "args": ["-m", "agentEval"],
+      "options": {
+        "cwd": "${workspaceFolder}"
+      },
+      "problemMatcher": []
+    },
+    {
       "label": "释放调试端口",
       "type": "shell",
       "command": "ROOT='${workspaceFolder}'; echo '停止旧调试进程…'; pkill -f \"$ROOT/.venv/bin/python -m uvicorn main:app\" 2>/dev/null || true; pkill -f \"$ROOT/.venv/bin/python -m pipe_assessment_mcp\" 2>/dev/null || true; pkill -f \"$ROOT/.venv/bin/pipe-assessment-mcp\" 2>/dev/null || true; pkill -f \"$ROOT/frontend/node_modules/.bin/vite\" 2>/dev/null || true; pkill -f \"$ROOT/frontend/node_modules/vite/bin/vite.js\" 2>/dev/null || true; for port in 8000 8001 5173; do pids=$(lsof -nP -tiTCP:$port -sTCP:LISTEN 2>/dev/null || true); if [ -n \"$pids\" ]; then echo \"释放 $port: $pids\"; kill $pids 2>/dev/null || true; sleep 0.25; still=$(lsof -nP -tiTCP:$port -sTCP:LISTEN 2>/dev/null || true); if [ -n \"$still\" ]; then kill -9 $still 2>/dev/null || true; fi; fi; done; sleep 0.35; for port in 8000 8001 5173; do if lsof -nP -iTCP:$port -sTCP:LISTEN >/dev/null 2>&1; then echo \"$port 仍被占用\" >&2; lsof -nP -iTCP:$port -sTCP:LISTEN >&2; exit 1; fi; done; echo \"8000/8001/5173 可用\"",

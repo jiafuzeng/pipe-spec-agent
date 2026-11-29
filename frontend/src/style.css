@@ -1015,22 +1015,14 @@ pre,
   margin-top: 0;
 }
 .reply .formula {
-  margin: 0.55rem 0 1rem;
-  padding: 0.55rem 0.9rem 0.4rem;
+  margin: 0.35rem 0 0.85rem;
+  padding: 0.15rem 0.25rem 0;
   overflow-x: auto;
   text-align: center;
-  border-left: 2px solid #cfe0d6;
-  border-radius: 6px;
-  background: #fbfdfb;
+  border-bottom: 1px solid transparent;
 }
 .reply .formula .katex-display {
-  margin: 0.1em 0;
-}
-.reply .katex {
-  font-size: 1.05em;
-}
-.reply .formula .katex {
-  font-size: 1.12em;
+  margin: 0.35em 0;
 }
 .reply .formula figcaption {
   margin-top: -0.15rem;

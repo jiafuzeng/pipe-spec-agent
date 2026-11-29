@@ -114,6 +114,10 @@ class SummaryTests(unittest.TestCase):
         self.assertNotIn("〔1.0.1〕", text)
         self.assertNotIn("原文：", text)
 
+    def test_evidence_used_as_a_noun_survives_citation_cleanup(self):
+        text = "轮廓图不应作为最终评判依据，应采用电视检测核实。"
+        self.assertEqual(normalize_citations(text), text)
+
     def test_normalize_citations(self):
         self.assertEqual(normalize_citations("见[1.0.1]结论"), "见结论")
         self.assertEqual(normalize_citations("要点 〔1.0.2〕"), "要点")
