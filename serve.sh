@@ -50,10 +50,21 @@ service_port() {
 
 listener_pids() {
     local port="$1" pid
-    command -v lsof >/dev/null || return 1
-    lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null | while IFS= read -r pid; do
-        [[ "$pid" =~ ^[1-9][0-9]*$ ]] && echo "$pid"
-    done
+    if command -v lsof >/dev/null; then
+        lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null | while IFS= read -r pid; do
+            [[ "$pid" =~ ^[1-9][0-9]*$ ]] && echo "$pid"
+        done
+    elif command -v ss >/dev/null; then
+        ss -H -ltnp "sport = :$port" 2>/dev/null |
+            grep -oE 'pid=[1-9][0-9]*' |
+            cut -d= -f2 |
+            sort -u |
+            while IFS= read -r pid; do
+                [[ "$pid" =~ ^[1-9][0-9]*$ ]] && echo "$pid"
+            done
+    else
+        return 1
+    fi
 }
 
 service_signature() {

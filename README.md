@@ -35,12 +35,13 @@ bash serve.sh deploy YOUR_SERVER_IP
 | 命令 | 用途 |
 | --- | --- |
 | `bash serve.sh deploy YOUR_SERVER_IP` | 首次部署或重新发布前端及 Nginx 配置，构建后重启脚本管理的应用进程 |
-| `bash serve.sh status` | 查看脚本管理的进程 |
-| `bash serve.sh stop` | 停止脚本管理的前端、API 和 MCP |
+| `bash serve.sh status` | 查看前端、API 和 MCP 的运行状态 |
+| `bash serve.sh start` | 启动前端、API 和 MCP（使用已部署的 Nginx 静态前端时只启动 API 和 MCP） |
+| `bash serve.sh stop` | 停止前端、API 和 MCP |
+| `bash serve.sh restart` | 重启前端、API 和 MCP（使用已部署的 Nginx 静态前端时重建前端并重启 API 和 MCP） |
 | `SERVE_FRONTEND=0 bash serve.sh start` | 使用已有 `frontend/dist` 启动服务器上的 API 和 MCP |
-| `bash serve.sh start` | 本地开发模式，启动 Vite、API 和 MCP |
 
-仅修改前端且依赖未变化时，在项目根目录执行 `npm --prefix frontend run build` 后刷新浏览器。仅修改后端、MCP 或 `.env` 时，执行 `bash serve.sh stop`，再执行 `SERVE_FRONTEND=0 bash serve.sh start`。若端口已被手动启动的进程占用，先在原终端停止对应进程。
+本地开发时，`start` 默认启动 Vite、API 和 MCP；Ubuntu 服务器部署后，`start`/`restart` 会根据 Nginx 配置自动使用 `frontend/dist`，管理 API 和 MCP。仅修改前端且依赖未变化时，在项目根目录执行 `npm --prefix frontend run build` 后刷新浏览器。若端口已被手动启动的进程占用，先在原终端停止对应进程。
 
 ### 查看日志与检查服务
 
