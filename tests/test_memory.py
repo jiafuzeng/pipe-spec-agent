@@ -3,7 +3,7 @@ import os
 import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 from langgraph.checkpoint.memory import InMemorySaver
@@ -46,6 +46,56 @@ def _calc(events):
 
 
 _SKIP_CALC = unittest.skip("agent calculation flow removed")
+
+
+class CalculationContextTests(unittest.IsolatedAsyncioTestCase):
+    async def test_new_calculation_does_not_reuse_confirmed_values_without_followup(self):
+        from app.agent.workflow.index_calculation import collect_parameters
+
+        rule = {
+            "rule_version": "fixture-v1",
+            "fields": [
+                {"name": name, "minimum": 0, "maximum": 10, "label_zh": name}
+                for name in ("F", "K", "E", "T")
+            ],
+            "alternate_inputs": {},
+            "evidence": [],
+        }
+        confirmed = {
+            "default": {
+                "RI/fixture-v1": {"F": "6", "K": "0", "E": "6", "T": "0"}
+            }
+        }
+        base = {
+            "kind": "RI",
+            "query": "DN1200 新管段 K=3，计算 RI",
+            "original_query": "DN1200 新管段 K=3，计算 RI",
+            "rule": rule,
+            "subject_id": "default",
+            "confirmed": confirmed,
+            "resume_data": {},
+            "wants_chart": False,
+            "evidence": [],
+        }
+
+        with patch(
+            "app.agent.workflow.index_calculation.structured",
+            new=AsyncMock(return_value=None),
+        ):
+            fresh = await collect_parameters(base)
+            followup = await collect_parameters(
+                {
+                    **base,
+                    "query": "重算 RI，K=3",
+                    "original_query": "重算 RI，K=3",
+                }
+            )
+
+        self.assertEqual(fresh["outcome"], "waiting_input")
+        self.assertEqual(fresh["resume_data"]["params"], {"K": "3"})
+        self.assertEqual(
+            followup["params"], {"F": "6", "K": "3", "E": "6", "T": "0"}
+        )
 
 
 class MemoryTests(unittest.TestCase):

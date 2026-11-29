@@ -9,7 +9,7 @@ from decimal import Decimal, InvalidOperation
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
-from app.agent.answers import REFUSAL
+from app.agent.answers import REFUSAL, is_new_pipe_query
 from app.agent.state import State
 from app.agent.tools import emit
 from app.agent.utils.answer_blocks import cells
@@ -54,6 +54,17 @@ SHARED_VALUE = re.compile(
     rf"\s*都\s*(?:是|为|[=＝])\s*(?P<value>{NUMBER})[\s。！!]*$",
     re.I,
 )
+_REUSE_CONFIRMED = re.compile(
+    r"重算|重新计算|继续(?:计算)?|沿用|刚才|上一轮|前面|"
+    r"补充|更正|修正|确认过|"
+    r"(?:把|将).{0,8}[FEKTGD]\s*(?:改为|改成|设为|调整为)",
+    re.I,
+)
+_PARAMETER_FRAGMENT = re.compile(
+    rf"^\s*[FEKTGD]\s*[=＝]\s*{NUMBER}"
+    rf"(?:\s*[,，、]\s*[FEKTGD]\s*[=＝]\s*{NUMBER})*[\s。！!]*$",
+    re.I,
+)
 SWEEP = re.compile(
     r"([KT])\s*(?:分别)?\s*(?:=|取值?为?|为)\s*("
     + NUMBER
@@ -62,6 +73,17 @@ SWEEP = re.compile(
     + r")+)",
     re.I,
 )
+
+
+def _reuse_confirmed(query: str) -> bool:
+    """只在明确续算或参数片段时继承同一 subject 的已确认值。"""
+    if re.match(r"^\s*(?:新问题|另问)", query):
+        return False
+    if is_new_pipe_query(query):
+        return False
+    if _REUSE_CONFIRMED.search(query):
+        return True
+    return bool(_PARAMETER_FRAGMENT.fullmatch(query) or SHARED_VALUE.fullmatch(query))
 
 
 def needs_domain_rule(question):
@@ -249,7 +271,7 @@ async def collect_parameters(state, caller=call_tool):
     key = state["kind"] + "/" + rule["rule_version"]
     confirmed = dict(state.get("confirmed", {}))
     subject = dict(confirmed.get(state["subject_id"], {}))
-    params = dict(subject.get(key, {}))
+    params = dict(subject.get(key, {})) if _reuse_confirmed(q) else {}
     if saved.get("version") == rule["rule_version"]:
         params = dict(saved.get("params", {}))
     match = SWEEP.search(q)

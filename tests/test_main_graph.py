@@ -80,3 +80,31 @@ class MainGraphTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(events[-1]["status"], "partial")
         self.assertEqual(events[-1]["text"], "比较结果")
         self.assertEqual(sum(e["type"] == "answer" for e in events), 1)
+
+    async def test_new_pipe_question_does_not_resume_an_unrelated_pending_task(self):
+        from app.agent.workflow.main_graph_nodes import node_load_context
+
+        pending = {
+            "old-task": {
+                "subject_id": "default",
+                "intent": "compute",
+                "original_query": "帮我算 RI",
+                "question": "请补充 F、K、E、T",
+                "resume_data": {"params": {"F": "6"}},
+            }
+        }
+        with patch(
+            "app.agent.workflow.main_graph_nodes.match_pending",
+            AsyncMock(return_value="old-task"),
+        ) as match:
+            result = await node_load_context(
+                {
+                    "query": "DN1200 新管段 K=3，计算 RI",
+                    "subject_id": "default",
+                    "pending": pending,
+                }
+            )
+
+        match.assert_not_awaited()
+        self.assertEqual(result["route"], "recognize")
+        self.assertNotEqual(result["task_id"], "old-task")

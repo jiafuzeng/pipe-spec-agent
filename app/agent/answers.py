@@ -56,6 +56,18 @@ _SCHEME_CONTENTS = re.compile(
 _LOOKUP_LOCK = re.compile(
     r"定义|术语|适用条件|编制目的|适用范围|普查周期"
 )
+_NEW_PIPE = re.compile(
+    r"\bDN\s*\d{2,5}\b|"
+    r"(?:新|另一条|另一个|不同的?)(?:管段|管道|管子)|"
+    r"管段\s*[A-Za-z0-9][A-Za-z0-9_-]*",
+    re.I,
+)
+_FOLLOWUP = re.compile(r"补充|更正|修正|重算|重新计算|继续|沿用|刚才|上一轮|前面")
+
+
+def is_new_pipe_query(query: str) -> bool:
+    """识别自包含的新管段问题，避免误接到同会话的旧待办。"""
+    return bool(_NEW_PIPE.search(query) and not _FOLLOWUP.search(query))
 
 
 def _norm_query(query: str) -> str:

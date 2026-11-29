@@ -3,7 +3,7 @@
 import re
 from uuid import uuid4
 
-from app.agent.answers import classify_turn, skip_intent_llm
+from app.agent.answers import classify_turn, is_new_pipe_query, skip_intent_llm
 from app.agent.language import chitchat_reply, match_pending, recognize_intent
 from app.agent.prompts import CHITCHAT_REPLY, INTENT_LABEL
 from app.agent.state import PendingTask, State
@@ -45,6 +45,8 @@ async def node_load_context(state: State):
         target = mentioned[0]
     elif query.startswith(("补充", "更正", "修正", "演示用")) and len(candidates) == 1:
         target = next(iter(candidates))
+    elif len(candidates) == 1 and is_new_pipe_query(query):
+        return update
     elif wants_missing_parameter_guidance(query) and not query.startswith(("新问题", "另问")):
         calculations = [key for key in candidates if pending[key]["intent"] == "compute"]
         target = calculations[0] if len(calculations) == 1 else "ambiguous"
