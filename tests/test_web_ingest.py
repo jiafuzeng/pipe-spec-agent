@@ -33,7 +33,7 @@ class WebIngestionTests(unittest.TestCase):
         old = dict(config, embedding_profile_id="ollama:bge-m3")
         self.assertIn("旧向量模型", web.publication_block_reason(PDF_SHA, old))
 
-    def test_pdf_preview_build_restart_and_approve(self):
+    def test_pdf_preview_build_auto_publishes(self):
         pdf = next((ROOT / "docs").glob("*.pdf"))
         layouts = (ROOT / "data/document.json")
         files = {
@@ -59,25 +59,21 @@ class WebIngestionTests(unittest.TestCase):
             created = api.post(prefix + "/imports", files=files).json()
             job = created["job_id"]
             row = api.get(prefix + "/imports/" + job).json()
-            self.assertEqual(row["state"], "built_pending_review", row)
+            self.assertEqual(row["state"], "active_approved", row)
             self.assertEqual(row["count"], preview.json()["total"])
             restored = Registry(Path(tmp))
-            self.assertFalse(restored.active())
+            self.assertEqual(restored.active()[0]["id"], job)
             collection = client(Path(tmp)).get_collection(job)
             sample = collection.get(where={"chunk_index": 0})
             self.assertEqual(
                 sample["documents"][0], preview.json()["chunks"][0]["text"]
             )
             self.assertEqual(sample["metadatas"][0]["page_pdf"], 1)
+            self.assertEqual(sample["metadatas"][0]["review_status"], "approved")
             self.assertEqual(
                 api.post(prefix + "/imports", files=files).json()["job_id"], job
             )
             url = prefix + "/documents/" + created["source_doc_id"]
-            response = api.post(
-                url + "/approve", params=dict(job_id=job, actor="test", confirmed=True)
-            )
-            self.assertEqual(response.status_code, 200, response.text)
-            self.assertEqual(restored.active()[0]["id"], job)
             from app.knowledge.retrieval import search
 
             with (
@@ -137,7 +133,7 @@ class WebIngestionTests(unittest.TestCase):
                 job = api.post(web.API + "/imports", files=files).json()["job_id"]
             parser.assert_called_once()
             row = web.job_info(job)
-            self.assertEqual(row["state"], "built_pending_review")
+            self.assertEqual(row["state"], "active_approved")
             self.assertTrue(
                 (
                     Path(tmp)
@@ -147,7 +143,6 @@ class WebIngestionTests(unittest.TestCase):
                     / "document.md"
                 ).is_file()
             )
-            web.approve(row["source"], job, "test", True)
             with patch(
                 "app.knowledge.ingestion.model", side_effect=RuntimeError("private provider error")
             ):
@@ -157,3 +152,46 @@ class WebIngestionTests(unittest.TestCase):
             self.assertEqual(web.job_info(other)["state"], "failed")
             self.assertNotIn("private provider error", web.job_info(other)["error"])
             self.assertEqual(web.db.active()[0]["id"], job)
+
+    def test_auto_publishes_existing_eligible_pending_index(self):
+        from types import SimpleNamespace
+
+        from app import settings
+        from app.knowledge.source import EDITION, PDF_SHA
+
+        config = dict(
+            edition=EDITION,
+            embedding_profile_id=settings.EMBEDDING_PROFILE,
+            embedding_model_version=settings.EMBEDDING_MODEL_VERSION,
+        )
+        with TemporaryDirectory() as tmp:
+            registry = Registry(Path(tmp))
+            job, _ = registry.reserve(PDF_SHA, "existing-version", config)
+            registry.finish(job, 2)
+            updates = []
+            collection = SimpleNamespace(
+                count=lambda: 2,
+                get=lambda **kwargs: {"ids": ["chunk-1", "chunk-2"]},
+                update=lambda **kwargs: updates.append(kwargs),
+            )
+            with (
+                patch.object(web, "ROOT", Path(tmp)),
+                patch.object(web, "db", registry),
+                patch.object(
+                    web,
+                    "client",
+                    return_value=SimpleNamespace(get_collection=lambda _job: collection),
+                ),
+            ):
+                web.auto_publish_pending()
+            self.assertEqual(Registry(Path(tmp)).active()[0]["id"], job)
+            self.assertEqual(
+                updates,
+                [{
+                    "ids": ["chunk-1", "chunk-2"],
+                    "metadatas": [
+                        {"review_status": "approved"},
+                        {"review_status": "approved"},
+                    ],
+                }],
+            )

@@ -133,7 +133,7 @@ export const states = {
   parsing: "解析中",
   chunking: "切片中",
   embedding: "向量化中",
-  built_pending_review: "待审核",
+  built_pending_review: "自动发布中",
   active_approved: "已发布",
   superseded: "历史版本",
   failed: "失败",

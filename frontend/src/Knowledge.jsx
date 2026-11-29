@@ -75,47 +75,12 @@ function filesFrom(rows) {
     };
     item.count += row.count || 0;
     item.jobs.push(row);
-    item.versions.push(states[row.state] || row.state);
+    item.versions.push(row.state === "built_pending_review"
+      ? row.publication_block_reason ? "发布受阻" : "自动发布中"
+      : states[row.state] || row.state);
     map.set(row.source, item);
   }
   return [...map.values()];
-}
-function Review({ job, refresh }) {
-  const [actor, setActor] = useState(""), [rows, setRows] = useState(null),
-    [error, setError] = useState(""), [busy, setBusy] = useState(false);
-  const base = api + "/documents/" + job.source;
-  async function more() {
-    setBusy(true);
-    try {
-      const page = await request(base + "/chunks?job_id=" + job.id + "&offset=" + (rows?.length || 0) + "&limit=10");
-      setRows([...(rows || []), ...page]);
-    } catch (e) { setError(e.message); }
-    finally { setBusy(false); }
-  }
-  async function approve() {
-    if (!window.confirm("确认已逐项对照原文，发布这个索引版本？")) return;
-    setBusy(true);
-    try {
-      const params = new URLSearchParams({job_id:job.id, actor, confirmed:"true"});
-      await request(base + "/approve?" + params, {method:"POST"});
-      await refresh();
-    } catch (e) { setError(e.message); }
-    finally { setBusy(false); }
-  }
-  return <details><summary>审核版本 {job.id.slice(0,8)}</summary>
-    <a href={base + "/original?job_id=" + job.id} target="_blank" rel="noreferrer">打开原始文件</a>
-    {rows && <Chunks rows={rows} />}
-    {(!rows || rows.length < job.count) && <button onClick={more} disabled={busy}>查看切片</button>}
-    {job.publication_block_reason ? (
-      <p role="status">{job.publication_block_reason}</p>
-    ) : (
-      <>
-        <label>审核人<input value={actor} onChange={(e) => setActor(e.target.value)} /></label>
-        <button disabled={busy || !actor.trim() || !rows?.length} onClick={approve}>确认审核并发布</button>
-      </>
-    )}
-    {error && <p role="alert">{error}</p>}
-  </details>;
 }
 function IndexedFiles({ revision }) {
   const [files, setFiles] = useState([]),
@@ -129,7 +94,9 @@ function IndexedFiles({ revision }) {
         const rows = await request(api + "/documents");
         if (stop) return;
         setFiles(filesFrom(rows));
-        if (rows.some((row) => ["queued","parsing","chunking","embedding"].includes(row.state))) {
+        if (rows.some((row) =>
+          ["queued", "parsing", "chunking", "embedding"].includes(row.state) ||
+          (row.state === "built_pending_review" && !row.publication_block_reason))) {
           timer = setTimeout(load, 1000);
         }
       } catch (e) { if (!stop) setError(e.message); }
@@ -168,7 +135,9 @@ function IndexedFiles({ revision }) {
               </span>
               {file.jobs.filter((j) => j.state === "failed").map((j) => <small key={j.id} role="alert">{j.error || "构建失败，请重新提交原始文件。"}</small>)}
               {file.jobs.filter((j) => j.state === "built_pending_review").map((j) =>
-                <Review key={j.id} job={j} refresh={async () => setFiles(filesFrom(await request(api + "/documents")))} />)}
+                <small key={j.id} role={j.publication_block_reason ? "alert" : "status"}>
+                  {j.publication_block_reason || "正在自动发布索引…"}
+                </small>)}
               <button
                 type="button"
                 className="danger"

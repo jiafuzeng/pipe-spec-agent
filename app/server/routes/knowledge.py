@@ -1,7 +1,8 @@
-"""知识库导入与审核路由。"""
+"""知识库导入与自动发布路由。"""
 
 import hashlib
 import json
+import logging
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -35,6 +36,7 @@ db = Registry(ROOT)
 router = APIRouter()
 API = "/api/v1/knowledge"
 LIMIT = 32 * 1024 * 1024
+logger = logging.getLogger(__name__)
 
 
 def health(profile: str):
@@ -78,6 +80,58 @@ def _job(job_id: str):
         if row["id"] == job_id:
             return row | {"config": json.loads(row["config"])}
     raise HTTPException(404, "任务不存在")
+
+
+def _publish_index(job_id: str) -> None:
+    row = _job(job_id)
+    if reason := publication_block_reason(row["source"], row["config"]):
+        raise ValueError(reason)
+    if row["state"] != "built_pending_review":
+        raise ValueError("需要待发布版本")
+    collection = client(ROOT).get_collection(job_id)
+    if collection.count() != row["count"]:
+        raise ValueError("索引数量不一致")
+    for offset in range(0, row["count"], 100):
+        batch = collection.get(limit=100, offset=offset, include=[])
+        collection.update(
+            ids=batch["ids"],
+            metadatas=[{"review_status": "approved"} for _ in batch["ids"]],
+        )
+    db.publish(job_id)
+
+
+def _record_publish_failure(job_id: str, exc: Exception) -> None:
+    logger.exception("Automatic index publication failed for job %s", job_id)
+    db.fail(
+        job_id,
+        f"自动发布失败（{type(exc).__name__}），请重新导入索引。",
+    )
+
+
+def build_and_publish(root, registry, job_id, source, parsed_dir, config) -> None:
+    build(root, registry, job_id, source, parsed_dir, config)
+    row = _job(job_id)
+    if row["state"] != "built_pending_review":
+        return
+    if publication_block_reason(row["source"], row["config"]):
+        return
+    try:
+        _publish_index(job_id)
+    except Exception as exc:
+        _record_publish_failure(job_id, exc)
+
+
+def auto_publish_pending() -> None:
+    for row in db.jobs():
+        if row["state"] != "built_pending_review":
+            continue
+        config = json.loads(row["config"])
+        if publication_block_reason(row["source"], config):
+            continue
+        try:
+            _publish_index(row["id"])
+        except Exception as exc:
+            _record_publish_failure(row["id"], exc)
 
 
 def _version(source: str, job_id: str | None):
@@ -189,7 +243,7 @@ async def submit(
                 sha, version_id, config, request.headers.get("Idempotency-Key")
             )
             if created:
-                background.add_task(build, ROOT, db, job, source, parsed, config)
+                background.add_task(build_and_publish, ROOT, db, job, source, parsed, config)
             return dict(job_id=job, source_doc_id=sha, status=_job(job)["state"])
     except (UnicodeError, ValueError, AttributeError, PdfReadError) as exc:
         message = str(exc).strip() if isinstance(exc, ValueError) else ""
@@ -268,31 +322,6 @@ def chunks(source: str, job_id: str | None = None, offset: int = 0, limit: int =
         )
         for item in rows
     ]
-
-
-@router.post(API + "/documents/{source}/approve")
-def approve(source: str, job_id: str, actor: str, confirmed: bool):
-    row = _version(source, job_id)
-    if reason := publication_block_reason(source, row["config"]):
-        raise HTTPException(422, reason)
-    if not confirmed:
-        raise HTTPException(422, "需对照指定版次原始 PDF 审核")
-    if row["state"] != "built_pending_review" or not actor.strip():
-        raise HTTPException(409, "请选择待审核版本并填写审核人")
-    collection = client(ROOT).get_collection(job_id)
-    if collection.count() != row["count"]:
-        raise HTTPException(409, "索引数量不一致")
-    try:
-        for offset in range(0, row["count"], 100):
-            batch = collection.get(limit=100, offset=offset, include=[])
-            collection.update(
-                ids=batch["ids"],
-                metadatas=[{"review_status": "approved"} for _ in batch["ids"]],
-            )
-        db.approve(job_id, actor)
-    except ValueError as exc:
-        raise HTTPException(409, str(exc)) from exc
-    return dict(status="active_approved")
 
 
 @router.delete(API + "/documents/{source}")

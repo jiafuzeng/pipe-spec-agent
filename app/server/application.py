@@ -7,6 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.store.sqlite.aio import AsyncSqliteStore
+from starlette.concurrency import run_in_threadpool
 
 from app import settings
 from app.agent.graph import compile_graph, set_graph
@@ -28,6 +29,7 @@ def create_app(*, branches=None):
                 app.state.checkpointer = checkpointer
                 app.state.graph = compile_graph(checkpointer, memory_store, branches=branches)
                 set_graph(app.state.graph)
+                await run_in_threadpool(knowledge.auto_publish_pending)
                 yield
                 set_graph(None)
 

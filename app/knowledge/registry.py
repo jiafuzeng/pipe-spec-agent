@@ -127,28 +127,32 @@ class Registry:
     def fail(self, job, error):
         with self.connect() as db:
             db.execute(
-                "UPDATE jobs SET state='failed',error=? WHERE id=? AND state!='deleted'",
+                "UPDATE jobs SET state='failed',error=? WHERE id=? AND state IN ('queued','parsing','chunking','embedding','built_pending_review')",
                 (error, job),
             )
 
-    def approve(self, job, actor):
+    def publish(self, job):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
             row = db.execute(
-                "SELECT source FROM jobs WHERE id=? AND state='built_pending_review'",
+                "SELECT source,config,state FROM jobs WHERE id=?",
                 (job,),
             ).fetchone()
-            if not row or not actor.strip():
-                raise ValueError("需要待审核版本和审核人")
+            if row and row["state"] == "active_approved":
+                return
+            if not row or row["state"] != "built_pending_review":
+                raise ValueError("需要待发布版本")
+            config = json.loads(row["config"])
+            config["review_status"] = "approved"
             db.execute(
                 "UPDATE jobs SET state='superseded' WHERE source=? AND state='active_approved'",
-                (row[0],),
+                (row["source"],),
             )
-            db.execute("UPDATE jobs SET state='active_approved' WHERE id=?", (job,))
             db.execute(
-                "INSERT INTO audit(job,action,actor) VALUES(?,'approve',?)",
-                (job, actor),
+                "UPDATE jobs SET state='active_approved',config=? WHERE id=?",
+                (json.dumps(config, ensure_ascii=False), job),
             )
+            db.execute("INSERT INTO audit(job,action) VALUES(?,'auto_publish')", (job,))
 
     def delete(self, source):
         with self.connect() as db:

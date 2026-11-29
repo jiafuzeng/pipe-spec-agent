@@ -9,7 +9,6 @@ const html = readFileSync("dist/index.html", "utf8");
 window.document.body.innerHTML = '<div id="root"></div>';
 let messages = [];
 let documents = [];
-let approved = false;
 let modelAvailable = false;
 const chunks = [
   {
@@ -214,7 +213,7 @@ window.fetch = async (url, opts = {}) => {
         id: "job1",
         source: "sha",
         created: "test",
-        state: "built_pending_review",
+        state: "active_approved",
         count: 1,
         config: {
           original_filename: "document.md",
@@ -227,14 +226,6 @@ window.fetch = async (url, opts = {}) => {
       },
     ];
     return Response.json({ job_id: "job1" });
-  }
-  if (url.includes("/chunks?")) return Response.json(chunks);
-  if (url.includes("/approve?")) {
-    assert.equal(new URL(url, "http://localhost").searchParams.get("actor"), "test-reviewer");
-    assert.ok(url.includes("confirmed=true"));
-    approved = true;
-    documents[0].state = "active_approved";
-    return Response.json({ status: "active_approved" });
   }
   throw Error("unexpected " + url);
 };
@@ -320,24 +311,13 @@ assert.match(doc.querySelector("main").textContent, /导入任务已提交/);
 assert.match(doc.querySelector("main").textContent, /job1/);
 await tick();
 assert.match(doc.querySelector(".indexed").textContent, /document\.md/);
+assert.match(doc.querySelector(".indexed").textContent, /已发布/);
+assert.equal(doc.querySelector(".indexed details"), null);
 window.confirm = () => true;
-const review = doc.querySelector(".indexed details");
-review.querySelector("button").click();
-await tick();
-assert.match(review.querySelector(".chunks").textContent, /测试条款/);
-const actor = review.querySelector("input");
-const inputSetter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
-inputSetter.call(actor, "test-reviewer");
-actor.dispatchEvent(new window.Event("input", { bubbles:true }));
-await tick();
-[...review.querySelectorAll("button")].find((b) => b.textContent.includes("确认审核")).click();
-await tick();
-assert.equal(approved, true);
 doc.querySelector(".indexed .danger").click();
 await tick();
 assert.match(doc.querySelector("main").textContent, /还没有可删除的向量/);
 assert.equal(documents[0].state, "deleted");
-assert.equal(doc.querySelector(".review"), null);
 console.log(
   "PASS: React navigation, nine questions, SSE, import preview and task creation",
 );
