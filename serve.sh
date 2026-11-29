@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)"
+RUN_DIR="$ROOT/logs/services"
+PYTHON="$ROOT/.venv/bin/python"
+VITE="$ROOT/frontend/node_modules/vite/bin/vite.js"
+SERVICES=(mcp api frontend)
+SERVE_FRONTEND="${SERVE_FRONTEND:-1}"
+
+case "${1:-}" in
+    start|stop|status|deploy) ;;
+    *) echo "用法: bash serve.sh {start|stop|status} 或 bash serve.sh deploy <IP或域名>" >&2; exit 2 ;;
+esac
+
+mkdir -p "$RUN_DIR"
+if ! mkdir "$RUN_DIR/.lock" 2>/dev/null; then
+    echo "另一个服务管理命令正在运行，锁目录: $RUN_DIR/.lock" >&2
+    exit 1
+fi
+trap 'rmdir "$RUN_DIR/.lock"' EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+identity() {
+    ps -p "$1" -o lstart= -o args=
+}
+
+managed_pid() {
+    local file="$RUN_DIR/$1.pid" pid saved current state
+    [[ -f "$file" ]] || return 1
+    { IFS= read -r pid && IFS= read -r saved; } < "$file" || return 1
+    [[ "$pid" =~ ^[1-9][0-9]*$ ]] || return 1
+    current="$(identity "$pid")" || return 1
+    [[ "$current" == "$saved" ]] || return 1
+    state="$(ps -p "$pid" -o stat=)" || return 1
+    [[ "$state" != *Z* ]] || return 1
+    printf '%s\n' "$pid"
+}
+
+stop_service() {
+    local service="$1" pid attempt
+    if pid="$(managed_pid "$service")"; then
+        kill -TERM "$pid" 2>/dev/null || true
+        for ((attempt=0; attempt<100; attempt++)); do
+            managed_pid "$service" >/dev/null || break
+            sleep 0.1
+        done
+        if managed_pid "$service" >/dev/null; then
+            echo "$service 未在 10 秒内退出，PID $pid" >&2
+            return 1
+        fi
+        echo "$service 已停止"
+    fi
+    rm -f "$RUN_DIR/$service.pid"
+}
+
+start_service() {
+    local service="$1" url="$2" dir="$3" pid signature attempt
+    shift 3
+    if pid="$(managed_pid "$service")"; then
+        echo "$service 已运行，PID $pid"
+        return 0
+    fi
+    rm -f "$RUN_DIR/$service.pid"
+    if curl -sS --max-time 1 "$url" >/dev/null 2>&1; then
+        echo "$service 的地址已被其他进程使用: $url" >&2
+        return 1
+    fi
+    (
+        cd "$dir"
+        exec nohup "$@"
+    ) </dev/null >>"$RUN_DIR/$service.log" 2>&1 &
+    pid=$!
+    # Let nohup replace the launcher before recording the command identity.
+    for ((attempt=0; attempt<50; attempt++)); do
+        signature="$(identity "$pid")" || break
+        if [[ "$signature" == *"$1"* && "$signature" != *nohup* ]]; then
+            printf '%s\n%s\n' "$pid" "$signature" > "$RUN_DIR/$service.pid"
+            break
+        fi
+        sleep 0.1
+    done
+    if [[ -f "$RUN_DIR/$service.pid" ]]; then
+        STARTED+=("$service")
+        for ((attempt=0; attempt<60; attempt++)); do
+            managed_pid "$service" >/dev/null || break
+            if curl -fsS --max-time 1 "$url" >/dev/null 2>&1; then
+                # Recheck after readiness so an unrelated listener cannot mask an exited process.
+                sleep 0.2
+                if managed_pid "$service" >/dev/null; then
+                    echo "$service 已启动，PID $pid"
+                    return 0
+                fi
+                break
+            fi
+            sleep 0.5
+        done
+    else
+        kill -TERM "$pid" 2>/dev/null || true
+    fi
+    echo "$service 启动失败，查看 $RUN_DIR/$service.log" >&2
+    return 1
+}
+
+configure_nginx() (
+    set -e
+    local host="$1" site link staged previous had_site=0 added_link=0 changed=0 valid=0
+    site=/etc/nginx/sites-available/pipe-spec-agent
+    link=/etc/nginx/sites-enabled/pipe-spec-agent
+    if [[ -e "$link" || -L "$link" ]]; then
+        [[ -L "$link" && "$(readlink "$link")" == "$site" ]] || {
+            echo "Nginx 站点入口已存在且指向其他配置: $link" >&2
+            return 1
+        }
+    fi
+
+    staged="$(mktemp -d "$RUN_DIR/nginx.XXXXXX")" || return 1
+    previous="$staged/previous.conf"
+    # The parent owns the service lock.
+    trap '
+        if [[ "$valid" == 0 && "$changed" == 1 ]]; then
+            if [[ "$had_site" == 1 ]]; then install -m 644 "$previous" "$site"; else rm -f "$site"; fi
+            if [[ "$added_link" == 1 ]]; then rm -f "$link"; fi
+        fi
+        rm -f "$staged/site.conf" "$previous"
+        rmdir "$staged"
+    ' EXIT
+    if [[ -e "$site" ]]; then
+        cp "$site" "$previous" || return 1
+        had_site=1
+    fi
+    sed "s/pipe-spec\.example\.com/$host/" "$ROOT/deploy/nginx.conf" > "$staged/site.conf" || return 1
+    changed=1
+    install -m 644 "$staged/site.conf" "$site" || return 1
+    if [[ ! -L "$link" ]]; then
+        ln -s "$site" "$link" || return 1
+        added_link=1
+    fi
+    nginx -t && systemctl enable --now nginx && systemctl reload nginx || return 1
+    valid=1
+)
+
+if [[ "$1" != status ]] && ! identity "$$" >/dev/null 2>&1; then
+    echo "当前环境无法读取进程信息，不能安全管理服务。" >&2
+    exit 1
+fi
+
+case "$1" in
+    start|deploy)
+        [[ -x "$PYTHON" ]] || {
+            echo "请先创建 .venv 并安装 Python 依赖。" >&2
+            exit 1
+        }
+        if [[ "$1" == deploy ]]; then
+            host="${2:-}"
+            [[ "$host" =~ ^[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?$ ]] || {
+                echo "请提供浏览器实际访问的 IPv4 地址或域名。" >&2
+                exit 2
+            }
+            [[ "$EUID" == 0 ]] || { echo "部署 Nginx 站点需要 root。" >&2; exit 1; }
+            for program in npm nginx systemctl curl; do
+                command -v "$program" >/dev/null || { echo "缺少命令: $program" >&2; exit 1; }
+            done
+            SERVE_FRONTEND=0
+            npm --prefix "$ROOT/frontend" ci --include=dev --include=optional
+            npm --prefix "$ROOT/frontend" run build
+            install -d -m 755 /var/www/pipe-spec-agent
+            cp -R "$ROOT/frontend/dist/." /var/www/pipe-spec-agent/
+            for service in frontend api mcp; do
+                stop_service "$service"
+            done
+        fi
+        if [[ "$SERVE_FRONTEND" != 0 ]]; then
+            [[ -f "$VITE" ]] && command -v node >/dev/null || {
+                echo "请先安装 Node.js 并在 frontend 下执行 npm ci。" >&2
+                exit 1
+            }
+        fi
+        command -v curl >/dev/null
+        export MCP_HOST=127.0.0.1 MCP_PORT=8001 MCP_URL=http://127.0.0.1:8001/mcp
+        export API_UPSTREAM=http://127.0.0.1:8000
+        STARTED=()
+        if start_service mcp http://127.0.0.1:8001/health "$ROOT" "$PYTHON" -m pipe_assessment_mcp &&
+           start_service api http://127.0.0.1:8000/health "$ROOT" "$PYTHON" -m uvicorn main:app --host 127.0.0.1 --port 8000 &&
+           { [[ "$SERVE_FRONTEND" == 0 ]] ||
+             start_service frontend http://127.0.0.1:5173/ "$ROOT/frontend" "$(command -v node)" "$VITE" --host 127.0.0.1; } &&
+           { [[ "$1" != deploy ]] || configure_nginx "$host"; }; then
+            if [[ "$1" == deploy ]]; then
+                if ! curl -fsS --max-time 5 -H "Host: $host" http://127.0.0.1/ >/dev/null ||
+                   ! curl -fsS --max-time 5 -H "Host: $host" http://127.0.0.1/api/v1/sessions >/dev/null; then
+                    echo "Nginx 访问检查失败，请检查站点配置以及 logs/services/ 中的日志。" >&2
+                    exit 1
+                fi
+                echo "部署完成: http://$host/"
+                exit 0
+            fi
+            if [[ "$SERVE_FRONTEND" == 0 ]]; then
+                echo "MCP 与 API 已就绪，前端由 Nginx 提供。"
+            else
+                echo "前端: http://127.0.0.1:5173"
+            fi
+        else
+            for ((index=${#STARTED[@]}-1; index>=0; index--)); do
+                stop_service "${STARTED[index]}" || true
+            done
+            exit 1
+        fi
+        ;;
+    stop)
+        result=0
+        for service in frontend api mcp; do
+            stop_service "$service" || result=1
+        done
+        exit "$result"
+        ;;
+    status)
+        for service in "${SERVICES[@]}"; do
+            if pid="$(managed_pid "$service")"; then
+                echo "$service 运行中，PID $pid"
+            else
+                echo "$service 未运行或由其他方式启动"
+            fi
+        done
+        ;;
+esac

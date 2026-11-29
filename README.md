@@ -42,6 +42,26 @@ npm run dev
 - KNOWLEDGE_DIR 默认 data/knowledge。停止 API 与 MCP 后整体备份或恢复该目录，包括原文、解析产物、SQLite、Chroma。中断的构建在 API 重启时标为失败，可重新提交原始输入。API 使用单 worker。会话、管段、已确认参数、工具步骤和事件保存在 AGENT_DB（默认 data/agent/app.sqlite）。重启后继续待追问任务，重放中断回合时复用计算幂等键。
 - 页面为单机演示管理员设计，审核与删除入口仅应绑定本机或通过受控入口访问。
 
+## Ubuntu / Debian 服务器手动部署（HTTP 80）
+
+在服务器的 `/root/pipe-spec-agent` 安装 Python 项目依赖与 Node.js，配置项目根目录的 `.env`，然后以 root 执行。把 `YOUR_SERVER_IP` 换成实际访问的服务器 IPv4 地址或域名。
+
+```sh
+cd /root/pipe-spec-agent
+apt-get update && apt-get install -y nginx
+bash serve.sh deploy YOUR_SERVER_IP
+```
+
+脚本使用本项目的 `.venv/bin/python` 启动 MCP 和 API。Nginx 从 `/var/www/pipe-spec-agent` 提供构建好的前端，把 `/api/` 转发到本机 API，并保留 SSE 流式输出。浏览器访问 `http://服务器IP/`，服务器入站需允许 TCP 80。公网部署时应通过受控入口访问管理页面。
+
+```sh
+bash serve.sh status
+bash serve.sh stop
+SERVE_FRONTEND=0 bash serve.sh start
+```
+
+`stop` 只停止脚本管理的应用进程。前端或 Nginx 配置更新后，再执行一次 `deploy`。若已有手动启动的进程占用 8000 或 8001，先在原终端停止它们。
+
 ## 前端
 
 工作台是独立的 React 19 应用，源码在 `frontend/src`，由 Vite 构建。API 镜像不包含页面。使用问答和导入时打开前端地址。
