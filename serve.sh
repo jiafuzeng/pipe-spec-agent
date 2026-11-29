@@ -6,11 +6,12 @@ RUN_DIR="$ROOT/logs/services"
 PYTHON="$ROOT/.venv/bin/python"
 VITE="$ROOT/frontend/node_modules/vite/bin/vite.js"
 SERVICES=(mcp api frontend)
+SERVE_FRONTEND_EXPLICIT="${SERVE_FRONTEND+1}"
 SERVE_FRONTEND="${SERVE_FRONTEND:-1}"
 
 case "${1:-}" in
-    start|stop|status|deploy) ;;
-    *) echo "用法: bash serve.sh {start|stop|status} 或 bash serve.sh deploy <IP或域名>" >&2; exit 2 ;;
+    start|stop|restart|status|deploy) ;;
+    *) echo "用法: bash serve.sh {start|stop|restart|status} 或 bash serve.sh deploy <IP或域名>" >&2; exit 2 ;;
 esac
 
 mkdir -p "$RUN_DIR"
@@ -62,6 +63,11 @@ service_signature() {
         frontend) echo vite ;;
         *) return 1 ;;
     esac
+}
+
+# 已通过 deploy 配置过 Nginx 站点时，前端由 API 提供 frontend/dist 静态文件。
+nginx_serves_site() {
+    [[ -e /etc/nginx/sites-enabled/pipe-spec-agent || -e /etc/nginx/conf.d/pipe-spec-agent.conf ]]
 }
 
 kill_port_listeners() {
@@ -227,7 +233,7 @@ if [[ "$1" != status ]] && ! identity "$$" >/dev/null 2>&1; then
 fi
 
 case "$1" in
-    start|deploy)
+    start|restart|deploy)
         [[ -x "$PYTHON" ]] || {
             echo "请先创建 .venv 并安装 Python 依赖。" >&2
             exit 1
@@ -246,10 +252,21 @@ case "$1" in
             npm --prefix "$ROOT/frontend" ci --include=dev --include=optional
             npm --prefix "$ROOT/frontend" run build
         fi
+        # restart 默认沿用已部署的静态前端（未显式设置 SERVE_FRONTEND 时）。
+        if [[ "$1" == restart && "$SERVE_FRONTEND_EXPLICIT" != 1 ]] && nginx_serves_site; then
+            SERVE_FRONTEND=0
+        fi
         # 每次启动前先停止已有进程，确保重启后运行最新的代码。
         for service in frontend api mcp; do
             stop_service "$service"
         done
+        # restart 时重新构建前端产物，使前端改动生效。
+        if [[ "$1" == restart && "$SERVE_FRONTEND" == 0 ]]; then
+            command -v npm >/dev/null || { echo "缺少命令: npm" >&2; exit 1; }
+            [[ -d "$ROOT/frontend/node_modules" ]] ||
+                npm --prefix "$ROOT/frontend" ci --include=dev --include=optional
+            npm --prefix "$ROOT/frontend" run build
+        fi
         if [[ "$SERVE_FRONTEND" == 0 ]]; then
             export FRONTEND_DIST_DIR="$ROOT/frontend/dist"
             [[ -f "$FRONTEND_DIST_DIR/index.html" ]] || {
