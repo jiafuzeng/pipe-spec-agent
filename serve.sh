@@ -105,9 +105,18 @@ start_service() {
 
 configure_nginx() (
     set -e
-    local host="$1" site link staged previous had_site=0 added_link=0 changed=0 valid=0
-    site=/etc/nginx/sites-available/pipe-spec-agent
-    link=/etc/nginx/sites-enabled/pipe-spec-agent
+    local host="$1" site link="" loaded active staged previous had_site=0 added_link=0 changed=0 valid=0
+    active="$(nginx -T)" || return 1
+    if grep -Eq '^[[:space:]]*include[[:space:]]+(/etc/nginx/)?sites-enabled/\*[[:space:]]*;' <<< "$active"; then
+        site=/etc/nginx/sites-available/pipe-spec-agent
+        link=/etc/nginx/sites-enabled/pipe-spec-agent
+    elif grep -Eq '^[[:space:]]*include[[:space:]]+(/etc/nginx/)?conf.d/\*\.conf[[:space:]]*;' <<< "$active"; then
+        site=/etc/nginx/conf.d/pipe-spec-agent.conf
+    else
+        echo "Nginx 未包含 sites-enabled/* 或 conf.d/*.conf，请检查 nginx -T。" >&2
+        return 1
+    fi
+    loaded="${link:-$site}"
     if [[ -e "$link" || -L "$link" ]]; then
         [[ -L "$link" && "$(readlink "$link")" == "$site" ]] || {
             echo "Nginx 站点入口已存在且指向其他配置: $link" >&2
@@ -123,7 +132,7 @@ configure_nginx() (
             if [[ "$had_site" == 1 ]]; then install -m 644 "$previous" "$site"; else rm -f "$site"; fi
             if [[ "$added_link" == 1 ]]; then rm -f "$link"; fi
         fi
-        rm -f "$staged/site.conf" "$previous"
+        rm -f "$staged/site.conf" "$staged/check.log" "$previous"
         rmdir "$staged"
     ' EXIT
     if [[ -e "$site" ]]; then
@@ -133,11 +142,23 @@ configure_nginx() (
     sed "s/pipe-spec\.example\.com/$host/" "$ROOT/deploy/nginx.conf" > "$staged/site.conf" || return 1
     changed=1
     install -m 644 "$staged/site.conf" "$site" || return 1
-    if [[ ! -L "$link" ]]; then
+    if [[ -n "$link" && ! -L "$link" ]]; then
         ln -s "$site" "$link" || return 1
         added_link=1
     fi
-    nginx -t && systemctl enable --now nginx && systemctl reload nginx || return 1
+    active="$(nginx -T 2>"$staged/check.log")" || {
+        cat "$staged/check.log" >&2
+        return 1
+    }
+    if ! grep -Fxq "# configuration file $loaded:" <<< "$active"; then
+        echo "站点配置未被 Nginx 加载: $loaded" >&2
+        return 1
+    fi
+    if grep -Fq "conflicting server name \"$host\"" "$staged/check.log"; then
+        cat "$staged/check.log" >&2
+        return 1
+    fi
+    systemctl enable --now nginx && systemctl reload nginx || return 1
     valid=1
 )
 
@@ -187,11 +208,13 @@ case "$1" in
              start_service frontend http://127.0.0.1:5173/ "$ROOT/frontend" "$(command -v node)" "$VITE" --host 127.0.0.1; } &&
            { [[ "$1" != deploy ]] || configure_nginx "$host"; }; then
             if [[ "$1" == deploy ]]; then
-                if ! curl -fsS --max-time 5 -H "Host: $host" http://127.0.0.1/ >/dev/null ||
-                   ! curl -fsS --max-time 5 -H "Host: $host" http://127.0.0.1/api/v1/sessions >/dev/null; then
-                    echo "Nginx 访问检查失败，请检查站点配置以及 logs/services/ 中的日志。" >&2
-                    exit 1
-                fi
+                for endpoint in / /api/v1/sessions; do
+                    if ! http_status="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
+                        -H "Host: $host" "http://127.0.0.1$endpoint")" || [[ "$http_status" != 200 ]]; then
+                        echo "Nginx 检查失败: GET $endpoint 返回 HTTP ${http_status:-000}（Host: $host）。" >&2
+                        exit 1
+                    fi
+                done
                 echo "部署完成: http://$host/"
                 exit 0
             fi
