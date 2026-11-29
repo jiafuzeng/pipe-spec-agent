@@ -186,10 +186,11 @@ case "$1" in
             SERVE_FRONTEND=0
             npm --prefix "$ROOT/frontend" ci --include=dev --include=optional
             npm --prefix "$ROOT/frontend" run build
-            for service in frontend api mcp; do
-                stop_service "$service"
-            done
         fi
+        # 每次启动前先停止已有进程，确保重启后运行最新的代码。
+        for service in frontend api mcp; do
+            stop_service "$service"
+        done
         if [[ "$SERVE_FRONTEND" == 0 ]]; then
             export FRONTEND_DIST_DIR="$ROOT/frontend/dist"
             [[ -f "$FRONTEND_DIST_DIR/index.html" ]] || {
