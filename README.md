@@ -52,7 +52,7 @@ apt-get update && apt-get install -y nginx
 bash serve.sh deploy YOUR_SERVER_IP
 ```
 
-脚本使用本项目的 `.venv/bin/python` 启动 MCP 和 API。Nginx 从 `/var/www/pipe-spec-agent` 提供构建好的前端，把 `/api/` 转发到本机 API，并保留 SSE 流式输出。浏览器访问 `http://服务器IP/`，服务器入站需允许 TCP 80。公网部署时应通过受控入口访问管理页面。
+脚本使用本项目的 `.venv/bin/python` 启动 MCP 和 API。API 直接提供项目内 `frontend/dist` 的静态文件，Nginx 将页面和 `/api/` 转发到本机 API，并保留 SSE 流式输出。浏览器访问 `http://服务器IP/`，服务器入站需允许 TCP 80。公网部署时应通过受控入口访问管理页面。
 
 ```sh
 bash serve.sh status
@@ -60,7 +60,7 @@ bash serve.sh stop
 SERVE_FRONTEND=0 bash serve.sh start
 ```
 
-`stop` 只停止脚本管理的应用进程。前端或 Nginx 配置更新后，再执行一次 `deploy`。若已有手动启动的进程占用 8000 或 8001，先在原终端停止它们。
+`stop` 只停止脚本管理的应用进程。仅更新前端时，执行 `npm --prefix frontend run build` 后刷新页面。Nginx 配置更新后，再执行一次 `deploy`。若已有手动启动的进程占用 8000 或 8001，先在原终端停止它们。
 
 ## 前端
 

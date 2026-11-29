@@ -4,6 +4,7 @@ from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 from langgraph.store.sqlite.aio import AsyncSqliteStore
 
@@ -39,4 +40,6 @@ def create_app(*, branches=None):
     )
     for module in (health, chat, knowledge, evaluations):
         app.include_router(module.router)
+    if frontend_dist := os.getenv("FRONTEND_DIST_DIR"):
+        app.mount("/", StaticFiles(directory=frontend_dist, html=True), name="frontend")
     return app

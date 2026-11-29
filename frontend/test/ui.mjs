@@ -228,6 +228,8 @@ window.fetch = async (url, opts = {}) => {
   throw Error("unexpected " + url);
 };
 window.TextDecoderStream = TextDecoderStream;
+// An HTTP deployment on a server IP cannot rely on secure-context APIs.
+Object.defineProperty(window.crypto, "randomUUID", { value: undefined });
 const entry = html.match(/<script[^>]+src="(\/assets\/[^"]+)"/)[1];
 window.eval(readFileSync("dist" + entry, "utf8"));
 const tick = () => new Promise((r) => setTimeout(r, 30));

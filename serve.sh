@@ -186,13 +186,17 @@ case "$1" in
             SERVE_FRONTEND=0
             npm --prefix "$ROOT/frontend" ci --include=dev --include=optional
             npm --prefix "$ROOT/frontend" run build
-            install -d -m 755 /var/www/pipe-spec-agent
-            cp -R "$ROOT/frontend/dist/." /var/www/pipe-spec-agent/
             for service in frontend api mcp; do
                 stop_service "$service"
             done
         fi
-        if [[ "$SERVE_FRONTEND" != 0 ]]; then
+        if [[ "$SERVE_FRONTEND" == 0 ]]; then
+            export FRONTEND_DIST_DIR="$ROOT/frontend/dist"
+            [[ -f "$FRONTEND_DIST_DIR/index.html" ]] || {
+                echo "缺少前端构建产物，请执行 npm --prefix frontend run build。" >&2
+                exit 1
+            }
+        else
             [[ -f "$VITE" ]] && command -v node >/dev/null || {
                 echo "请先安装 Node.js 并在 frontend 下执行 npm ci。" >&2
                 exit 1
@@ -219,7 +223,7 @@ case "$1" in
                 exit 0
             fi
             if [[ "$SERVE_FRONTEND" == 0 ]]; then
-                echo "MCP 与 API 已就绪，前端由 Nginx 提供。"
+                echo "MCP 与 API 已就绪，前端从项目内的 frontend/dist 提供。"
             else
                 echo "前端: http://127.0.0.1:5173"
             fi

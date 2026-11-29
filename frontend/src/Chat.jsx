@@ -593,7 +593,7 @@ export function Chat() {
     const myGen = ++runGen.current;
     sending.current = true;
     setWaiting(true);
-    const id = crypto.randomUUID();
+    const id = "local-turn-" + myGen;
     let session = chat.session;
     const event = (e) => {
       if (runGen.current !== myGen) return;
