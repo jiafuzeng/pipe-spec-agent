@@ -325,10 +325,21 @@ class ExcerptTests(unittest.IsolatedAsyncioTestCase):
 
         from app.agent.answers import TASK_CASES
         from app.agent.workflow import research
-        from app.knowledge.retrieval import search_approved_lexical
+        import re
+        from pathlib import Path
+
+        document = (Path(__file__).resolve().parents[1] / "data" / "document.md").read_text()
 
         async def lexical(query):
-            return search_approved_lexical(query, limit=5), "lexical_fallback"
+            rows = []
+            for clause in re.findall(r"\b\d+\.\d+\.\d+\b", query):
+                match = re.search(
+                    rf"(?ms)^{re.escape(clause)}\s+.*?(?=^\d+\.\d+\.\d+\s|^#|\Z)",
+                    document,
+                )
+                if match:
+                    rows.append(dict(evidence_id=clause, clause_no=clause, quote=match[0].strip()))
+            return rows, "lexical_fallback"
 
         question = TASK_CASES[1][0]
         state = {

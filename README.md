@@ -1,104 +1,106 @@
 # Pipe Spec Agent · 管道规程工作台
 
-当前实现提供知识库导入与审核、条款检索、SSE 对话和独立 MCP 服务。唯一可发布的知识源由规程 PDF 的 SHA-256 锁定。生产计算规则默认未发布；评测用 `RULE_FIXTURE=1` + `agentEval/fixtures/rules/`。正式包经双审后放入 `pipe_assessment_mcp/rules/published/`（流程见 `specs/04-development/rule-dual-review.md`）。
+基于《CJJ 181—2012》的排水管道规程问答工作台。支持文档导入与审核、混合检索、带原文引用的流式问答，以及独立 MCP 提供的 RI / MI 计算和图表数据。React 前端负责渲染表格、曲线和选型图。
 
-## 本地运行
+## 服务器部署 · HTTP 80
 
-使用 Python 3.11，项目目录内执行：
+适用于 Ubuntu / Debian。需要 Python 3.11、Node.js 22.12 或以上、npm、curl 和 Nginx。以 root 登录服务器，在项目根目录执行：
 
-```sh
-python3.11 -m venv .venv
-.venv/bin/python -m pip install -r requirements.txt
-.venv/bin/python -m pip install -e ./pipe_assessment_mcp
-.venv/bin/python -m pipe_assessment_mcp
-```
-
-计算 MCP 独立进程：提供 Schema、查分、RI·MI 和结构化图表数据，**不含**条文检索。检索在 API 进程内完成；MCP 离线时导入与条文问答仍可用。
-
-MCP 是独立进程。修改 `pipe_assessment_mcp/` 后，在 MCP 终端停止并重新启动。API 的热重载只覆盖 `app/`，不会更新 MCP 的工具列表。
-
-另开两个终端，分别运行 API 和前端：
-
-```sh
-.venv/bin/uvicorn main:app --port 8000 --reload --reload-dir app
-```
-
-```sh
-cd frontend
-npm install
-npm run dev
-```
-
-浏览器打开 http://127.0.0.1:5173。8000 只提供接口，不提供页面。前端开发服务器把 `/api` 转到 8000。
-
-在 Cursor 的「运行和调试」里选择「启动工作台」，会按上面三个进程一起启动，并在前端就绪后打开浏览器。单独调试时可分别选择 MCP、API 或前端。
-
-容器入口为 `docker compose --profile mcp up --build`，Compose 从项目 .env 读取配置；容器里同样打开 http://127.0.0.1:5173，API 映射在 8000。
-
-- Embedding 统一使用 `text-embedding-3-small`，默认 `EMBEDDING_BASE_URL=https://api.agicto.cn/v1`。在 `.env` 设置 `EMBEDDING_API_KEY`，同地址下也可沿用 `CHAT_API_KEY`。旧索引需用新模型重新导入、构建并审核发布，后续混合评测也使用新索引。
-- 远程重排在后端 .env 配置 RERANKER_BASE_URL、RERANKER_MODEL=qwen3-rerank 和 RERANKER_API_KEY，使用 POST /rerank。未指定远程地址时，RERANKER_MODEL 支持本地 CrossEncoder。证据筛选使用 CHAT_BASE_URL（含 /v1）、CHAT_MODEL=qwen3.8-flash、CHAT_API_KEY。两个进程从 .env 或服务端环境变量读取配置。
-- 导入演示选择 docs 下的 PDF。可在页面关联已有 DocMind JSON/Markdown。本地标准 PDF 会按 SHA 复用仓库样本，其他 PDF 缺少解析产物时调用 DocMind。
-- 查看机制和验收接口可访问 http://127.0.0.1:8000/docs。未审核索引不可用于问答。没有证据时走固定拒答，依赖服务失败时单独报告错误。
-- KNOWLEDGE_DIR 默认 data/knowledge。停止 API 与 MCP 后整体备份或恢复该目录，包括原文、解析产物、SQLite、Chroma。中断的构建在 API 重启时标为失败，可重新提交原始输入。API 使用单 worker。会话、管段、已确认参数、工具步骤和事件保存在 AGENT_DB（默认 data/agent/app.sqlite）。重启后继续待追问任务，重放中断回合时复用计算幂等键。
-- 页面为单机演示管理员设计，审核与删除入口仅应绑定本机或通过受控入口访问。
-
-## Ubuntu / Debian 服务器手动部署（HTTP 80）
-
-在服务器的 `/root/pipe-spec-agent` 安装 Python 项目依赖与 Node.js，配置项目根目录的 `.env`，然后以 root 执行。把 `YOUR_SERVER_IP` 换成实际访问的服务器 IPv4 地址或域名。
-
-```sh
+```bash
 cd /root/pipe-spec-agent
 apt-get update && apt-get install -y nginx
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+已有虚拟环境和依赖时，可以跳过对应的安装命令。如果 pip 安装时因 `/tmp` 空间不足失败，可为本次安装指定磁盘上的临时目录：
+
+```bash
+mkdir -p "$HOME/.cache/pip-tmp"
+TMPDIR="$HOME/.cache/pip-tmp" .venv/bin/python -m pip install -r requirements.txt
+```
+
+根据下文配置项目根目录的 `.env`，再将 `YOUR_SERVER_IP` 换成浏览器实际访问的服务器 IPv4 地址或域名：
+
+```bash
 bash serve.sh deploy YOUR_SERVER_IP
 ```
 
-脚本使用本项目的 `.venv/bin/python` 启动 MCP 和 API。API 直接提供项目内 `frontend/dist` 的静态文件，Nginx 将页面和 `/api/` 转发到本机 API，并保留 SSE 流式输出。浏览器访问 `http://服务器IP/`，服务器入站需允许 TCP 80。公网部署时应通过受控入口访问管理页面。
+脚本根据锁文件安装前端依赖并构建 `frontend/dist`，使用项目的 `.venv/bin/python` 启动 MCP 和 API，安装并重载 [Nginx 站点配置](deploy/nginx.conf)，最后经 Nginx 检查首页和会话 API。成功后访问 `http://服务器IP/` 或对应域名。API 直接读取项目内的构建产物，无需复制到 `/var/www`。Nginx 监听 80，API 和 MCP 分别监听本机的 8000 和 8001，问答 SSE 通过 `/api/` 转发。若浏览器无法连接，检查云安全组及服务器防火墙的 TCP 80 入站规则。
 
-```sh
-bash serve.sh status
-bash serve.sh stop
-SERVE_FRONTEND=0 bash serve.sh start
+工作台包含审核和删除入口。外部访问请通过受控入口或限制来源地址。
+
+### 部署脚本用法
+
+| 命令 | 用途 |
+| --- | --- |
+| `bash serve.sh deploy YOUR_SERVER_IP` | 首次部署或重新发布前端及 Nginx 配置，构建后重启脚本管理的应用进程 |
+| `bash serve.sh status` | 查看脚本管理的进程 |
+| `bash serve.sh stop` | 停止脚本管理的前端、API 和 MCP |
+| `SERVE_FRONTEND=0 bash serve.sh start` | 使用已有 `frontend/dist` 启动服务器上的 API 和 MCP |
+| `bash serve.sh start` | 本地开发模式，启动 Vite、API 和 MCP |
+
+仅修改前端且依赖未变化时，在项目根目录执行 `npm --prefix frontend run build` 后刷新浏览器。仅修改后端、MCP 或 `.env` 时，执行 `bash serve.sh stop`，再执行 `SERVE_FRONTEND=0 bash serve.sh start`。若端口已被手动启动的进程占用，先在原终端停止对应进程。
+
+### 查看日志与检查服务
+
+```bash
+tail -n 100 -F logs/services/api.log logs/services/mcp.log
+tail -n 100 -F /var/log/nginx/access.log /var/log/nginx/error.log
+journalctl -u nginx -n 100 --no-pager
 ```
 
-`stop` 只停止脚本管理的应用进程。仅更新前端时，执行 `npm --prefix frontend run build` 后刷新页面。Nginx 配置更新后，再执行一次 `deploy`。若已有手动启动的进程占用 8000 或 8001，先在原终端停止它们。
-
-## 前端
-
-工作台是独立的 React 19 应用，源码在 `frontend/src`，由 Vite 构建。API 镜像不包含页面。使用问答和导入时打开前端地址。
-
-| 页面 | Spec | 主要交互 |
-| --- | --- | --- |
-| 规程问答 | `04-development/` knowledge / agent-dialogue / calculation-mcp / web-demo | 九题入口、逐轮 SSE、确认参数、展开 MCP 记录、跳转引用原页、下载曲线和点值 |
-| 导入文档 | `04-development/rag-ingestion-v1.md`、WEB-07/08 | 上传原文，选择切片和模型，预览后提交同一组配置 |
-
-修改页面后执行：
-
-```sh
-cd frontend
-npm install
-npm test
-npm run build
+```bash
+curl -fsS http://127.0.0.1:8000/health
+curl -fsS http://127.0.0.1:8001/health
+curl -fsSI -H 'Host: YOUR_SERVER_IP' http://127.0.0.1/
+curl -fsS -H 'Host: YOUR_SERVER_IP' http://127.0.0.1/api/v1/sessions
 ```
 
-构建产物在 `frontend/dist`，由前端容器的 nginx 提供，并把 `/api` 转到 API。浏览器保存会话标识，刷新后从 API 恢复消息与事件。
+若 Nginx 本机检查返回 404，先确认 `Host` 与部署时传给脚本的地址相同，再用 `nginx -T` 确认 `pipe-spec-agent` 站点已加载。
 
-## 验证
+## 本地开发
 
-```sh
-python -m rag.manifest
-python -m unittest discover -s tests -v
+配置 `.env` 并安装 Python 依赖后，在项目根目录执行：
+
+```bash
+npm --prefix frontend ci --include=dev --include=optional
+bash serve.sh start
 ```
 
-manifest 输出原文和解析产物哈希、52 页 DocMind 来源清单、章节/条款定位和待核验状态。集成测试使用仓库 PDF、真实 LlamaIndex 和持久化 Chroma，embedding 使用测试替身。测试目录使用临时数据，不发布实际规程。
+打开 [前端工作台](http://127.0.0.1:5173/) 或 [API 文档](http://127.0.0.1:8000/docs)。Vite 把 `/api/` 转发到本机 API，开发日志在 `logs/services/frontend.log`。使用 Cursor 时也可在「运行和调试」中选择「启动工作台」。
 
-## 尚待验收
+容器方式可执行 `docker compose --profile mcp up --build`，从本机 5173 端口访问前端。独立运行 MCP 可在项目根目录执行 `.venv/bin/python -m pipe_assessment_mcp`，API 通过 `MCP_URL` 指定计算服务。
 
-未发布 RI/MI 或缺陷分值规则，Web 对计算请求返回核验状态。指数计算器能按已批准字段、权重和分档处理已确认因子；题 9 双缺陷推导的正式包验收、九题现场答卷、真实规则曲线与现场截图仍待完成。文档审核由演示管理员逐项核对，排序阈值与模型选择还需人工标注集评测。
+## 配置与知识库
 
-## 工程入口与验证
+项目从根目录的 `.env` 或进程环境变量读取配置。密钥保存在服务器环境中。
 
-HTTP 路由位于 `app/server/routes/`，主图在 `app/agent/graph.py` 装配，主图节点和各业务分支位于 `app/agent/workflow/`，管段状态与事件存储位于 `app/agent/store.py`。知识库注册与文档来源位于 `app/knowledge/`，切片、召回和重排位于 `app/rag/`。后端通过 `app/integrations/mcp_client.py` 调用独立计算服务、代读图表。
+| 配置 | 用途 |
+| --- | --- |
+| `EMBEDDING_BASE_URL`、`EMBEDDING_API_KEY` | 向量模型固定为 `text-embedding-3-small`，默认接口为 `https://api.agicto.cn/v1`。若 `CHAT_BASE_URL` 与向量接口地址相同，可复用 `CHAT_API_KEY` |
+| `RERANKER_BASE_URL`、`RERANKER_API_KEY`、`RERANKER_MODEL` | 远程重排可使用 `qwen3-rerank`。未配置远程地址时，可通过 `RERANKER_MODEL` 指定本地 CrossEncoder |
+| `CHAT_BASE_URL`、`CHAT_API_KEY`、`CHAT_MODEL` | 配置 Agent 使用的聊天模型。接口地址包含 `/v1` |
+| `KNOWLEDGE_DIR`、`LANGGRAPH_DB`、`MCP_DATA_DIR` | 默认分别为 `data/knowledge`、`data/agent/langgraph.sqlite`、`data/mcp` |
 
-单独部署 MCP 可在其目录执行 `pip install .` 后运行 `pipe-assessment-mcp`，或用该目录作为 Docker 构建上下文。外部计算服务的地址通过后端 `MCP_URL` 指定。只启动问答应用和前端时执行 `docker compose up --build`。备份时还需保存 Agent 的 SQLite 文件和 MCP 自己的结果目录。表格、指标曲线和选型图均由前端渲染，历史图片仍可通过原资源接口读取。
+1. 在「导入文档」页上传 [规程 PDF](docs/CJJ%20181-2012%20城镇排水管道检测与评估技术规程.pdf)，选择切片策略并提交构建。需要时可关联 DocMind 解析产物。
+2. 构建完成后，对照原 PDF 审核并发布索引。**正式问答只使用已审核发布的规程索引。**
+3. 更换向量模型后，用当前模型重建并发布索引，再运行 RAG 和 Agent 评测。若新索引仍待审核且没有已发布版本，依赖规程检索的题目会缺少证据。
 
-执行 `.venv/bin/python -m agentEval`，按 `agentEval/gold_answers.json` 的九题标准答案检查回答是否覆盖要点。报告可通过 `GET /api/v1/evaluations/agent` 读取。生产计算仍依赖经双人审核的规则包。设置 `AGENT_MODEL_ENABLED=0` 可禁用模型辅助意图和槽位抽取，证据复核单独由 `EVIDENCE_LLM_VERIFY` 控制。
+计算规则单独审核。已复核的规则放在 `pipe_assessment_mcp/rules/published/`，流程见 [规则说明](pipe_assessment_mcp/rules/README.md)。`RULE_FIXTURE=1` 仅用于评测夹具。MCP 离线时，文档导入与规程检索仍可使用。
+
+## 评测与工程入口
+
+```bash
+AGENT_MODEL_ENABLED=0 .venv/bin/python -m pytest -q
+npm --prefix frontend test
+.venv/bin/python -m ragEval.retrieval --output ragEval/hybrid_scores.json
+.venv/bin/python -m agentEval
+```
+
+RAG 评测默认使用已发布索引，可用 `--hybrid-job JOB_ID` 对指定的已构建索引做离线评测。Agent 评测以 [九题标准答案](agentEval/gold_answers.json) 为基准，报告写入 `agentEval/last_report.json`。对比不同模型时，请先确认报告使用的索引版本。
+
+- `app/server/routes/` 提供 HTTP 接口，`app/agent/graph.py` 和 `app/agent/workflow/` 管理 Agent 工作流。
+- `app/knowledge/` 管理文档、索引、召回和重排，`pipe_assessment_mcp/` 提供独立计算服务。
+- `frontend/src/` 是 React 工作台源码，`frontend/dist/` 是构建产物。
+- 备份时停止应用进程，并保存知识库目录、LangGraph SQLite 数据库和 MCP 数据目录。

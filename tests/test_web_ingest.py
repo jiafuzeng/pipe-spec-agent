@@ -19,6 +19,20 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class WebIngestionTests(unittest.TestCase):
+    def test_only_original_pdf_with_current_embedding_can_be_published(self):
+        from app import settings
+        from app.knowledge.source import EDITION, PDF_SHA
+
+        config = dict(
+            edition=EDITION,
+            embedding_profile_id=settings.EMBEDDING_PROFILE,
+            embedding_model_version=settings.EMBEDDING_MODEL_VERSION,
+        )
+        self.assertIsNone(web.publication_block_reason(PDF_SHA, config))
+        self.assertIn("原始 PDF", web.publication_block_reason("markdown-hash", config))
+        old = dict(config, embedding_profile_id="ollama:bge-m3")
+        self.assertIn("旧向量模型", web.publication_block_reason(PDF_SHA, old))
+
     def test_pdf_preview_build_restart_and_approve(self):
         pdf = next((ROOT / "docs").glob("*.pdf"))
         layouts = (ROOT / "data/document.json")

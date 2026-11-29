@@ -202,9 +202,27 @@ def job_info(job_id: str):
     return _job(job_id)
 
 
+def publication_block_reason(source, config):
+    if source != PDF_SHA or config.get("edition") != EDITION:
+        return "仅指定版次的原始 PDF 可发布。请上传 docs 目录中的规程 PDF 并重新构建索引。"
+    if (
+        config.get("embedding_profile_id") != settings.EMBEDDING_PROFILE
+        or config.get("embedding_model_version") != settings.EMBEDDING_MODEL_VERSION
+    ):
+        return "索引使用旧向量模型或版本，请用当前向量模型重新构建。"
+    return None
+
+
 @router.get(API + "/documents")
 def documents():
-    return [row | {"config": json.loads(row["config"])} for row in db.jobs()]
+    rows = []
+    for row in db.jobs():
+        config = json.loads(row["config"])
+        rows.append(row | {
+            "config": config,
+            "publication_block_reason": publication_block_reason(row["source"], config),
+        })
+    return rows
 
 
 @router.get(API + "/documents/{source}/original")
@@ -251,7 +269,9 @@ def chunks(source: str, job_id: str | None = None, offset: int = 0, limit: int =
 @router.post(API + "/documents/{source}/approve")
 def approve(source: str, job_id: str, actor: str, confirmed: bool):
     row = _version(source, job_id)
-    if source != PDF_SHA or row["config"]["edition"] != EDITION or not confirmed:
+    if reason := publication_block_reason(source, row["config"]):
+        raise HTTPException(422, reason)
+    if not confirmed:
         raise HTTPException(422, "需对照指定版次原始 PDF 审核")
     if row["state"] != "built_pending_review" or not actor.strip():
         raise HTTPException(409, "请选择待审核版本并填写审核人")

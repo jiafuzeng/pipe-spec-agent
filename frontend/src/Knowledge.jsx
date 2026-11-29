@@ -106,8 +106,14 @@ function Review({ job, refresh }) {
     <a href={base + "/original?job_id=" + job.id} target="_blank" rel="noreferrer">打开原始文件</a>
     {rows && <Chunks rows={rows} />}
     {(!rows || rows.length < job.count) && <button onClick={more} disabled={busy}>查看切片</button>}
-    <label>审核人<input value={actor} onChange={(e) => setActor(e.target.value)} /></label>
-    <button disabled={busy || !actor.trim() || !rows?.length} onClick={approve}>确认审核并发布</button>
+    {job.publication_block_reason ? (
+      <p role="status">{job.publication_block_reason}</p>
+    ) : (
+      <>
+        <label>审核人<input value={actor} onChange={(e) => setActor(e.target.value)} /></label>
+        <button disabled={busy || !actor.trim() || !rows?.length} onClick={approve}>确认审核并发布</button>
+      </>
+    )}
     {error && <p role="alert">{error}</p>}
   </details>;
 }
