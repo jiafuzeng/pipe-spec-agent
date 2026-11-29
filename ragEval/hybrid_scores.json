@@ -1444,7 +1444,7 @@
           "retrieval_sources": [
             "vector"
           ],
-          "reranker_score": 0.4300307972823328
+          "reranker_score": 0.4300307784463509
         },
         {
           "id": "88461ed7f0bf13486c780b4d05eaea12b252ea15c155bfc8c825eca19d6c7a61",
@@ -2797,7 +2797,7 @@
             "bm25",
             "vector"
           ],
-          "reranker_score": 0.670305318301519
+          "reranker_score": 0.6703053298226327
         }
       ]
     },
@@ -2881,7 +2881,7 @@
           "retrieval_sources": [
             "vector"
           ],
-          "reranker_score": 0.5383120102023338
+          "reranker_score": 0.5383120304203204
         },
         {
           "id": "22dd06fd8d13f2921d4e4beba07c076effc1494ab39e753cab2aef51922bb096",
@@ -3213,7 +3213,7 @@
             "bm25",
             "vector"
           ],
-          "reranker_score": 0.6017926806140572
+          "reranker_score": 0.6017926946753416
         },
         {
           "id": "f53b7ec0a64329ecf109702e1e3934e97286b437316d277143493de4fb8c8edc",
