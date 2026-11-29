@@ -38,8 +38,53 @@ managed_pid() {
     printf '%s\n' "$pid"
 }
 
+service_port() {
+    case "$1" in
+        mcp) echo 8001 ;;
+        api) echo 8000 ;;
+        frontend) echo 5173 ;;
+        *) return 1 ;;
+    esac
+}
+
+listener_pids() {
+    local port="$1" pid
+    command -v lsof >/dev/null || return 1
+    lsof -nP -tiTCP:"$port" -sTCP:LISTEN 2>/dev/null | while IFS= read -r pid; do
+        [[ "$pid" =~ ^[1-9][0-9]*$ ]] && echo "$pid"
+    done
+}
+
+service_signature() {
+    case "$1" in
+        mcp) echo pipe_assessment_mcp ;;
+        api) echo 'uvicorn main:app' ;;
+        frontend) echo vite ;;
+        *) return 1 ;;
+    esac
+}
+
+kill_port_listeners() {
+    local port="$1" signature="$2" signal="$3" pid leader leader_args own_pgid
+    own_pgid="$(ps -p $$ -o pgid= 2>/dev/null | tr -d ' ')"
+    for pid in $(listener_pids "$port" || true); do
+        leader="$(ps -p "$pid" -o pgid= 2>/dev/null | tr -d ' ')"
+        leader_args=""
+        if [[ "$leader" =~ ^[1-9][0-9]*$ ]]; then
+            leader_args="$(ps -p "$leader" -o args= 2>/dev/null || true)"
+        fi
+        if [[ -n "$leader_args" && "$leader" != "$own_pgid" && "$leader_args" == *"$signature"* ]]; then
+            # 连同进程组一起终止，覆盖 uvicorn reloader 这类会重新拉起子进程的父进程。
+            kill "-$signal" -- "-$leader" 2>/dev/null || true
+        else
+            kill "-$signal" "$pid" 2>/dev/null || true
+        fi
+    done
+    return 0
+}
+
 stop_service() {
-    local service="$1" pid attempt
+    local service="$1" pid attempt port signature
     if pid="$(managed_pid "$service")"; then
         kill -TERM "$pid" 2>/dev/null || true
         for ((attempt=0; attempt<100; attempt++)); do
@@ -53,11 +98,25 @@ stop_service() {
         echo "$service 已停止"
     fi
     rm -f "$RUN_DIR/$service.pid"
+    # 未记录到 pid 时（例如服务由 IDE 或其他方式启动），按监听端口兜底清理。
+    port="$(service_port "$service")" || return 0
+    signature="$(service_signature "$service")" || return 0
+    [[ -n "$(listener_pids "$port" || true)" ]] || return 0
+    kill_port_listeners "$port" "$signature" TERM
+    for ((attempt=0; attempt<50; attempt++)); do
+        [[ -z "$(listener_pids "$port" || true)" ]] && break
+        sleep 0.1
+    done
+    if [[ -n "$(listener_pids "$port" || true)" ]]; then
+        kill_port_listeners "$port" "$signature" KILL
+        sleep 0.2
+    fi
+    echo "$service 已停止（端口 ${port}）"
 }
 
 start_service() {
-    local service="$1" url="$2" dir="$3" pid signature attempt
-    shift 3
+    local service="$1" url="$2" dir="$3" match="$4" pid signature attempt
+    shift 4
     if pid="$(managed_pid "$service")"; then
         echo "$service 已运行，PID $pid"
         return 0
@@ -75,7 +134,7 @@ start_service() {
     # Let nohup replace the launcher before recording the command identity.
     for ((attempt=0; attempt<50; attempt++)); do
         signature="$(identity "$pid")" || break
-        if [[ "$signature" == *"$1"* && "$signature" != *nohup* ]]; then
+        if [[ "$signature" == *"$match"* && "$signature" != *nohup* ]]; then
             printf '%s\n%s\n' "$pid" "$signature" > "$RUN_DIR/$service.pid"
             break
         fi
@@ -207,16 +266,16 @@ case "$1" in
         export MCP_HOST=127.0.0.1 MCP_PORT=8001 MCP_URL=http://127.0.0.1:8001/mcp
         export API_UPSTREAM=http://127.0.0.1:8000
         STARTED=()
-        if start_service mcp http://127.0.0.1:8001/health "$ROOT" "$PYTHON" -m pipe_assessment_mcp &&
-           start_service api http://127.0.0.1:8000/health "$ROOT" "$PYTHON" -m uvicorn main:app --host 127.0.0.1 --port 8000 &&
+        if start_service mcp http://127.0.0.1:8001/health "$ROOT" pipe_assessment_mcp "$PYTHON" -m pipe_assessment_mcp &&
+           start_service api http://127.0.0.1:8000/health "$ROOT" uvicorn "$PYTHON" -m uvicorn main:app --host 127.0.0.1 --port 8000 &&
            { [[ "$SERVE_FRONTEND" == 0 ]] ||
-             start_service frontend http://127.0.0.1:5173/ "$ROOT/frontend" "$(command -v node)" "$VITE" --host 127.0.0.1; } &&
+             start_service frontend http://127.0.0.1:5173/ "$ROOT/frontend" vite "$(command -v node)" "$VITE" --host 127.0.0.1; } &&
            { [[ "$1" != deploy ]] || configure_nginx "$host"; }; then
             if [[ "$1" == deploy ]]; then
                 for endpoint in / /api/v1/sessions; do
                     if ! http_status="$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' \
                         -H "Host: $host" "http://127.0.0.1$endpoint")" || [[ "$http_status" != 200 ]]; then
-                        echo "Nginx 检查失败: GET $endpoint 返回 HTTP ${http_status:-000}（Host: $host）。" >&2
+                        echo "Nginx 检查失败: GET $endpoint 返回 HTTP ${http_status:-000}（Host: ${host}）。" >&2
                         exit 1
                     fi
                 done
