@@ -275,7 +275,7 @@ async def assess(task, candidates, question):
             question=question,
             task=task,
             candidates=[
-                dict(evidence_id=k, clause=v["clause_no"], quote=v["quote"][:1600])
+                dict(evidence_id=k, clause=v["clause_no"], quote=v["quote"][:900])
                 for k, v in refs.items()
             ],
         ),
@@ -622,6 +622,15 @@ async def summarize(state):
     by_id = {r["id"]: r for r in state["rows"]}
     evidence = evidence_items(state["rows"])
     if not evidence:
+        # 现场选型即使逐维核对未命中，也可用题面管径与水位按已核对条款给出方案。
+        plan = site_plan(state.get("original_query") or "")
+        if state.get("site_selection") and plan:
+            return dict(
+                draft_answer="### 按已知水位和管径核对\n" + plan,
+                evidence=[],
+                outcome="partial",
+                selection=[],
+            )
         return dict(draft_answer=REFUSAL, evidence=[], outcome="blocked", selection=[])
     for item in evidence.values():
         emit("evidence", item)
@@ -690,7 +699,11 @@ async def summarize(state):
                 question=state["original_query"],
                 site_inputs=context,
                 evidence=[
-                    {k: c[k] for k in ("evidence_id", "clause_no", "quote")}
+                    dict(
+                        evidence_id=c["evidence_id"],
+                        clause_no=c["clause_no"],
+                        quote=c["quote"][:900],
+                    )
                     for c in evidence.values()
                 ],
             ),

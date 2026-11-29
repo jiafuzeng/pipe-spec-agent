@@ -44,7 +44,8 @@ def citation_spans(text, clause, page):
     start = 0
     for heading in CLAUSE_HEADING.finditer(text):
         prefix = text[start:heading.start()].strip()
-        if prefix and clause:
+        # 章标题不是条款正文，不挂到首个条款上，避免整段以「#」开头被当作标题丢弃。
+        if prefix and clause and not prefix.lstrip().startswith("#"):
             spans.append(dict(clause=clause, page=page, quote=prefix))
         clause = ("表" if heading[1] else "") + heading[2]
         start = heading.start()

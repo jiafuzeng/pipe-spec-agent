@@ -15,7 +15,7 @@ CHAT_BASE_URL = (os.getenv("CHAT_BASE_URL") or "").rstrip("/")
 CHAT_API_KEY = os.getenv("CHAT_API_KEY") or "EMPTY"
 CHAT_TIMEOUT = float(os.getenv("CHAT_TIMEOUT_SECONDS", "45"))
 # 模型偶发慢请求时重试，避免整轮检索退化成拒答。
-CHAT_RETRIES = int(os.getenv("CHAT_MAX_RETRIES", "2"))
+CHAT_RETRIES = int(os.getenv("CHAT_MAX_RETRIES", "1"))
 CHAT_READY = AGENT_MODEL_ENABLED and bool(CHAT_MODEL) and bool(CHAT_BASE_URL)
 
 EMBEDDING_MODEL = "text-embedding-3-small"

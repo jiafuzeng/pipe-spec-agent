@@ -5,6 +5,8 @@ import re
 from pathlib import Path
 
 PDF_SHA = "caf966e093bb99f59e73aa3b48a617b7fb08407b56a06b54036c26c27071178a"
+# 仓库内置的解析稿 data/document.md，与 PDF_SHA 指向同一版次，可直接用于构建与发布。
+DOCUMENT_MD_SHA = "e558192c64fa38dcdcee0549f7dd791f139a0814be070fee49513c1422163cb4"
 EDITION = "CJJ 181-2012"
 
 

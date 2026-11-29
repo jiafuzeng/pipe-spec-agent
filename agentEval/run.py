@@ -289,15 +289,17 @@ def run_suite() -> dict:
 def knowledge_readiness_error() -> str | None:
     from app import settings
     from app.knowledge.registry import Registry, knowledge_root
-    from app.knowledge.source import PDF_SHA
+    from app.knowledge.source import DOCUMENT_MD_SHA, PDF_SHA
 
     jobs = Registry(knowledge_root()).jobs()
     active = [row for row in jobs if row["state"] == "active_approved"]
     if not active:
         pending = [row for row in jobs if row["state"] == "built_pending_review"]
-        if pending and all(row["source"] != PDF_SHA for row in pending):
-            return "待审核索引的来源与指定规程 PDF 不一致。请在知识库上传 docs 目录中的 CJJ 181-2012 原始 PDF，构建索引并审核发布后重跑 Agent 评测。"
-        return "知识库没有已发布的规程索引。请审核并发布 text-embedding-3-small 索引后重跑 Agent 评测。"
+        if pending and all(
+            row["source"] not in {PDF_SHA, DOCUMENT_MD_SHA} for row in pending
+        ):
+            return "待审核索引的来源与指定规程不一致。请使用 docs 目录中的 CJJ 181-2012 原始 PDF 或内置 document.md 构建索引，审核发布后重跑 Agent 评测。"
+        return "知识库没有已发布的规程索引。请审核并发布索引后重跑 Agent 评测。"
     for row in active:
         config = json.loads(row["config"])
         if (

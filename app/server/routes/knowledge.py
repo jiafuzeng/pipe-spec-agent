@@ -22,6 +22,7 @@ from app import settings
 from app.knowledge.ingestion import PROFILES, build, client, index_nodes, model
 from app.knowledge.registry import Registry, knowledge_root
 from app.knowledge.source import (
+    DOCUMENT_MD_SHA,
     EDITION,
     PDF_SHA,
     STRATEGIES,
@@ -203,8 +204,11 @@ def job_info(job_id: str):
 
 
 def publication_block_reason(source, config):
-    if source != PDF_SHA or config.get("edition") != EDITION:
-        return "仅指定版次的原始 PDF 可发布。请上传 docs 目录中的规程 PDF 并重新构建索引。"
+    if source == PDF_SHA:
+        if config.get("edition") != EDITION:
+            return "仅指定版次的原始 PDF 可发布。请上传 docs 目录中的规程 PDF 并重新构建索引。"
+    elif source != DOCUMENT_MD_SHA:
+        return "仅指定版次的原始 PDF 或内置 document.md 可发布。请上传 docs 目录中的规程 PDF 或使用 document.md 重新构建索引。"
     if (
         config.get("embedding_profile_id") != settings.EMBEDDING_PROFILE
         or config.get("embedding_model_version") != settings.EMBEDDING_MODEL_VERSION
