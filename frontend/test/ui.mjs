@@ -217,7 +217,7 @@ window.fetch = async (url, opts = {}) => {
         state: "built_pending_review",
         count: 1,
         config: {
-          original_filename: "test.pdf",
+          original_filename: "document.md",
           edition: "CJJ 181-2012",
           index_version: "v1",
           chunk_strategy: "structure",
@@ -319,7 +319,7 @@ await tick();
 assert.match(doc.querySelector("main").textContent, /导入任务已提交/);
 assert.match(doc.querySelector("main").textContent, /job1/);
 await tick();
-assert.match(doc.querySelector(".indexed").textContent, /test\.pdf/);
+assert.match(doc.querySelector(".indexed").textContent, /document\.md/);
 window.confirm = () => true;
 const review = doc.querySelector(".indexed details");
 review.querySelector("button").click();

@@ -167,7 +167,7 @@ function IndexedFiles({ revision }) {
                 </small>
               </span>
               {file.jobs.filter((j) => j.state === "failed").map((j) => <small key={j.id} role="alert">{j.error || "构建失败，请重新提交原始文件。"}</small>)}
-              {file.jobs.filter((j) => j.state === "built_pending_review" && j.config.original_filename.toLowerCase().endsWith(".pdf")).map((j) =>
+              {file.jobs.filter((j) => j.state === "built_pending_review").map((j) =>
                 <Review key={j.id} job={j} refresh={async () => setFiles(filesFrom(await request(api + "/documents")))} />)}
               <button
                 type="button"
