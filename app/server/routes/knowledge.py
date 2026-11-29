@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -19,6 +18,7 @@ from pypdf import PdfReader
 from pypdf.errors import PdfReadError
 from starlette.concurrency import run_in_threadpool
 
+from app import settings
 from app.knowledge.ingestion import PROFILES, build, client, index_nodes, model
 from app.knowledge.registry import Registry, knowledge_root
 from app.knowledge.source import (
@@ -42,9 +42,7 @@ def health(profile: str):
         provider=profile.split(":")[0],
         model_name=profile.split(":")[1],
         deployment=PROFILES[profile],
-        model_version=os.getenv(
-            profile.split(":")[0].upper() + "_MODEL_VERSION", "v1"
-        ),
+        model_version=settings.EMBEDDING_MODEL_VERSION,
     )
     try:
         dimension = len(model(profile).get_query_embedding("管道"))
@@ -110,7 +108,7 @@ async def submit(
     strategy: str = Form("structure", alias="chunking.strategy"),
     size: int = Form(512, alias="chunking.chunk_size"),
     overlap: int = Form(64, alias="chunking.chunk_overlap"),
-    embedding_profile_id: str = Form("ollama:bge-m3"),
+    embedding_profile_id: str = Form(settings.EMBEDDING_PROFILE),
 ):
     data = await _read(source_file)
     name = Path(source_file.filename or "").name
@@ -154,9 +152,7 @@ async def submit(
             title=title,
             edition=edition,
             embedding_profile_id=embedding_profile_id,
-            embedding_model_version=os.getenv(
-                embedding_profile_id.split(":")[0].upper() + "_MODEL_VERSION", "v1"
-            ),
+            embedding_model_version=settings.EMBEDDING_MODEL_VERSION,
             review_status="pending_review",
             schema_version=1,
         )

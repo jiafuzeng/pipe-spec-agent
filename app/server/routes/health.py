@@ -13,7 +13,7 @@ def healthcheck():
         "registry": {"status": "ok"},
         "embedding": {
             "status": "configured"
-            if os.getenv("OLLAMA_BASE_URL") or os.getenv("DASHSCOPE_API_KEY")
+            if settings.EMBEDDING_API_KEY
             else "unconfigured"
         },
         "chat_model": {

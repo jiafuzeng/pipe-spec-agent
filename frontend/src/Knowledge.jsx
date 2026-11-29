@@ -181,8 +181,7 @@ function IndexedFiles({ revision }) {
   );
 }
 export function ImportPage() {
-  const [profiles, setProfiles] = useState([]),
-    [profile, setProfile] = useState("ollama:bge-m3"),
+  const [selected, setSelected] = useState(null),
     [strategies, setStrategies] = useState([
       { id: "structure", label: "按版面结构" },
       { id: "sentence", label: "按句子" },
@@ -204,22 +203,14 @@ export function ImportPage() {
     [error, setError] = useState("");
   const [checking, setChecking] = useState(false);
   const [profileError, setProfileError] = useState("");
-  const selected = profiles.find((p) => p.profile_id === profile);
   async function checkProfiles() {
     setChecking(true);
     setProfileError("");
     try {
-      const items = await request(api + "/embedding-profiles");
-      setProfiles(items);
-      if (!items.some((p) => p.profile_id === profile && p.available)) {
-        const available = items.find((p) => p.available);
-        if (available && available.profile_id !== profile) {
-          setProfile(available.profile_id);
-          setPreview(null);
-        }
-      }
+      const [item] = await request(api + "/embedding-profiles");
+      setSelected(item || null);
     } catch (e) {
-      setProfiles([]);
+      setSelected(null);
       setProfileError("无法获取模型状态，请检查后端连接。" + e.message);
     } finally {
       setChecking(false);
@@ -318,27 +309,15 @@ export function ImportPage() {
                   ))}
                 </select>
                 {(strategy === "semantic" || strategy === "semantic_merge") && (
-                  <small>这种切片会调用所选向量模型。</small>
+                  <small>这种切片会调用项目配置的向量模型。</small>
                 )}
               </label>
               <label>
                 Embedding 模型
-                <select
-                  name="embedding_profile_id"
-                  value={profile}
-                  onChange={(e) => setProfile(e.target.value)}
-                >
-                  {profiles.length ? (
-                    profiles.map((p) => (
-                      <option key={p.profile_id} value={p.profile_id}>
-                        {p.profile_id} ·{" "}
-                        {p.available ? p.dimension + " 维" : p.health_status}
-                      </option>
-                    ))
-                  ) : (
-                    <option value={profile}>{profile}</option>
-                  )}
-                </select>
+                <input
+                  readOnly
+                  value={selected?.model_name || selected?.profile_id || "正在读取配置"}
+                />
               </label>
               <label>
                 切片长度（tokens）

@@ -176,7 +176,7 @@ window.fetch = async (url, opts = {}) => {
     });
   if (url.endsWith("embedding-profiles"))
     return Response.json([
-      { profile_id: "ollama:bge-m3", available: modelAvailable, dimension: 1024, health_status: "请检查 Ollama 服务" },
+      { profile_id: "openai:text-embedding-3-small", available: modelAvailable, dimension: 1536, health_status: "请检查向量模型服务" },
     ]);
   if (url === "/api/v1/sessions") return Response.json(opts.method === "POST" ? { session_id: "trial" } : []);
   if (url === "/api/v1/sessions/trial") return Response.json({subjects: {}, messages: []});
@@ -298,7 +298,7 @@ assert.match(doc.querySelector(".chunks").textContent, /内容类型/);
 assert.match(doc.querySelector(".chunks").textContent, /正文/);
 assert.match(doc.querySelector(".chunks").textContent, /test\.pdf/);
 assert.equal(form.querySelector("[value=build]").disabled, true);
-assert.match(form.querySelector('[role=status]').textContent, /请检查 Ollama 服务/);
+assert.match(form.querySelector('[role=status]').textContent, /请检查向量模型服务/);
 modelAvailable = true;
 form.querySelector(".actions button[type=button]").click();
 await tick();

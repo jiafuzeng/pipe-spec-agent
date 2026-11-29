@@ -35,7 +35,7 @@ npm run dev
 
 容器入口为 `docker compose --profile mcp up --build`，Compose 从项目 .env 读取配置；容器里同样打开 http://127.0.0.1:5173，API 映射在 8000。
 
-- Embedding 使用 `OLLAMA_BASE_URL` 上的 bge-m3，请求为 `POST /api/embed`，正文是 `{"model":"bge-m3","input":"..."}`。OLLAMA_MODEL_VERSION 记录模型版本。DashScope 使用 DASHSCOPE_API_KEY 和 DASHSCOPE_MODEL_VERSION。
+- Embedding 统一使用 `text-embedding-3-small`，默认 `EMBEDDING_BASE_URL=https://api.agicto.cn/v1`。在 `.env` 设置 `EMBEDDING_API_KEY`，同地址下也可沿用 `CHAT_API_KEY`。旧索引需用新模型重新导入、构建并审核发布，后续混合评测也使用新索引。
 - 远程重排在后端 .env 配置 RERANKER_BASE_URL、RERANKER_MODEL=qwen3-rerank 和 RERANKER_API_KEY，使用 POST /rerank。未指定远程地址时，RERANKER_MODEL 支持本地 CrossEncoder。证据筛选使用 CHAT_BASE_URL（含 /v1）、CHAT_MODEL=qwen3.8-flash、CHAT_API_KEY。两个进程从 .env 或服务端环境变量读取配置。
 - 导入演示选择 docs 下的 PDF。可在页面关联已有 DocMind JSON/Markdown。本地标准 PDF 会按 SHA 复用仓库样本，其他 PDF 缺少解析产物时调用 DocMind。
 - 查看机制和验收接口可访问 http://127.0.0.1:8000/docs。未审核索引不可用于问答。没有证据时走固定拒答，依赖服务失败时单独报告错误。

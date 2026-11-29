@@ -9,6 +9,7 @@ from functools import lru_cache
 
 import httpx
 
+from app import settings
 from app.knowledge.ingestion import client, model
 
 
@@ -128,11 +129,11 @@ def search_indexes(root, indexes, query, limit, *, review_status, lexical_only=F
     candidates = {}
     for row in indexes:
         config = json.loads(row["config"])
-        provider = config["embedding_profile_id"].split(":")[0]
-        if config["embedding_model_version"] != os.getenv(
-            provider.upper() + "_MODEL_VERSION", "v1"
+        if not lexical_only and (
+            config.get("embedding_profile_id") != settings.EMBEDDING_PROFILE
+            or config.get("embedding_model_version") != settings.EMBEDDING_MODEL_VERSION
         ):
-            raise ValueError("索引模型版本与查询配置不一致，请重建索引")
+            raise ValueError("索引与当前 text-embedding-3-small 配置不一致，请重建并审核发布索引")
         collection = client(root).get_collection(row["id"])
 
         def semantic():

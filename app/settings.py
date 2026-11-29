@@ -16,6 +16,14 @@ CHAT_API_KEY = os.getenv("CHAT_API_KEY") or "EMPTY"
 CHAT_TIMEOUT = float(os.getenv("CHAT_TIMEOUT_SECONDS", "15"))
 CHAT_READY = AGENT_MODEL_ENABLED and bool(CHAT_MODEL) and bool(CHAT_BASE_URL)
 
+EMBEDDING_MODEL = "text-embedding-3-small"
+EMBEDDING_PROFILE = f"openai:{EMBEDDING_MODEL}"
+EMBEDDING_BASE_URL = os.getenv("EMBEDDING_BASE_URL", "https://api.agicto.cn/v1").rstrip("/")
+EMBEDDING_API_KEY = os.getenv("EMBEDDING_API_KEY") or (
+    os.getenv("CHAT_API_KEY") if CHAT_BASE_URL == EMBEDDING_BASE_URL else None
+)
+EMBEDDING_MODEL_VERSION = os.getenv("EMBEDDING_MODEL_VERSION", "v1")
+
 AGENT_DB = Path(os.getenv("AGENT_DB", "data/agent/journal.sqlite"))
 CORS_ORIGINS = tuple(
     origin.strip()

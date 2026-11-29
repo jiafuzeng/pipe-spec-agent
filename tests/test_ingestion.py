@@ -11,6 +11,29 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class IngestionTests(unittest.TestCase):
+    def test_openai_embedding_uses_the_project_model_and_preserves_batch_order(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+
+        from app import settings
+        from app.knowledge.ingestion import model
+
+        with (
+            patch.object(settings, "EMBEDDING_API_KEY", "test-key"),
+            patch("app.knowledge.ingestion.OpenAI") as sdk,
+        ):
+            create = sdk.return_value.__enter__.return_value.embeddings.create
+            create.return_value = SimpleNamespace(data=[
+                SimpleNamespace(index=1, embedding=[2.0]),
+                SimpleNamespace(index=0, embedding=[1.0]),
+            ])
+            vectors = model(settings.EMBEDDING_PROFILE).get_text_embedding_batch(["甲", "乙"])
+            self.assertEqual(vectors, [[1.0], [2.0]])
+            self.assertEqual(sdk.call_args.kwargs["base_url"], settings.EMBEDDING_BASE_URL)
+            create.assert_called_once_with(model="text-embedding-3-small", input=["甲", "乙"])
+            with self.assertRaisesRegex(ValueError, "重建索引"):
+                model("ollama:bge-m3")
+
     def test_ing01_real_source(self):
         pdf = next((ROOT / "docs").glob("*.pdf"))
         self.assertEqual(hashlib.sha256(pdf.read_bytes()).hexdigest(), PDF_SHA)
@@ -36,7 +59,7 @@ class IngestionTests(unittest.TestCase):
         )
         meta = configuration("markdown", 512, 64) | {
             "index_version": "pages",
-            "embedding_profile_id": "ollama:bge-m3",
+            "embedding_profile_id": "openai:text-embedding-3-small",
             "original_filename": "document.md",
         }
         with TemporaryDirectory() as tmp:
@@ -91,7 +114,7 @@ class IngestionTests(unittest.TestCase):
             for strategy, _label in STRATEGIES:
                 meta = configuration(strategy, 256, 32) | {
                     "index_version": strategy,
-                    "embedding_profile_id": "ollama:bge-m3",
+                    "embedding_profile_id": "openai:text-embedding-3-small",
                 }
                 with patch(
                     "app.knowledge.ingestion.model", return_value=MockEmbedding(embed_dim=8)

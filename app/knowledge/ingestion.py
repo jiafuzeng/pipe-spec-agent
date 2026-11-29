@@ -19,9 +19,13 @@ from llama_index.core.node_parser import (
     TokenTextSplitter,
 )
 
+from llama_index.core.embeddings import BaseEmbedding
+from openai import AsyncOpenAI, OpenAI
+
+from app import settings
 from app.knowledge.source import pages_from_markdown, sections
 
-PROFILES = {"ollama:bge-m3": "local", "dashscope:text-embedding-v2": "cloud"}
+PROFILES = {settings.EMBEDDING_PROFILE: "cloud"}
 CLAUSE = re.compile(r"(?m)^[#>\s]*(?:续)?((?:表\s*)?\d+\.\d+\.\d+(?:-\d+)?)\b")
 
 
@@ -30,19 +34,36 @@ def clause_of(text):
     return found.group(1).replace(" ", "") if found else None
 
 
+class ProjectEmbedding(BaseEmbedding):
+    def _client_options(self):
+        return dict(api_key=settings.EMBEDDING_API_KEY, base_url=settings.EMBEDDING_BASE_URL, timeout=30)
+
+    def _get_text_embeddings(self, texts: list[str]) -> list[list[float]]:
+        with OpenAI(**self._client_options()) as client:
+            result = client.embeddings.create(model=self.model_name, input=texts)
+        return [item.embedding for item in sorted(result.data, key=lambda item: item.index)]
+
+    def _get_query_embedding(self, query: str) -> list[float]:
+        return self._get_text_embedding(query)
+
+    def _get_text_embedding(self, text: str) -> list[float]:
+        return self._get_text_embeddings([text])[0]
+
+    async def _aget_query_embedding(self, query: str) -> list[float]:
+        return (await self._aget_text_embeddings([query]))[0]
+
+    async def _aget_text_embeddings(self, texts: list[str]) -> list[list[float]]:
+        async with AsyncOpenAI(**self._client_options()) as client:
+            result = await client.embeddings.create(model=self.model_name, input=texts)
+        return [item.embedding for item in sorted(result.data, key=lambda item: item.index)]
+
+
 def model(profile):
-    if profile == "ollama:bge-m3":
-        from llama_index.embeddings.ollama import OllamaEmbedding
-
-        return OllamaEmbedding(
-            model_name="bge-m3",
-            base_url=os.getenv("OLLAMA_BASE_URL", "http://localhost:11434"),
-        )
-    if profile == "dashscope:text-embedding-v2" and os.getenv("DASHSCOPE_API_KEY"):
-        from llama_index.embeddings.dashscope import DashScopeEmbedding
-
-        return DashScopeEmbedding(model_name="text-embedding-v2")
-    raise ValueError("Embedding profile 未配置")
+    if profile != settings.EMBEDDING_PROFILE:
+        raise ValueError("索引使用旧向量模型，请用 text-embedding-3-small 重建索引")
+    if not settings.EMBEDDING_API_KEY:
+        raise ValueError("请配置 EMBEDDING_API_KEY")
+    return ProjectEmbedding(model_name=settings.EMBEDDING_MODEL)
 
 
 def chinese_sentences(text):
