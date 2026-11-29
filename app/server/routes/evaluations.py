@@ -65,8 +65,6 @@ def _mark_rag_failed(message: str) -> None:
 
 
 def _execute_rag_eval() -> None:
-    from ragEval.retrieval import EvalError, build_report, write_report
-
     finished: list[dict] = []
 
     def note(kind, index, total, case, result):
@@ -85,10 +83,9 @@ def _execute_rag_eval() -> None:
         )
 
     try:
+        from ragEval.retrieval import build_report, write_report
+
         report = build_report("hybrid", automatic=True, progress=note)
-    except EvalError as exc:
-        _mark_rag_failed(str(exc))
-        return
     except Exception as exc:
         _mark_rag_failed(f"评测失败：{exc}")
         return

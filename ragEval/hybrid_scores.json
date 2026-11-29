@@ -1118,7 +1118,7 @@
             "bm25",
             "vector"
           ],
-          "reranker_score": 0.45260758731626505
+          "reranker_score": 0.45260756586411166
         },
         {
           "id": "ac8fac9f38e2a91d687dc8e1c335d5846b15233bdeb6ada3183e50be0a17d5e6",

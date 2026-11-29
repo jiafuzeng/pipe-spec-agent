@@ -48,6 +48,7 @@ let ragProgress = {
   finished: [],
 };
 let ragPolls = 0;
+let ragFailNext = false;
 window.fetch = async (url, opts = {}) => {
   if (url.includes("/evaluations/agent/standards")) {
     return Response.json(JSON.parse(readFileSync("../agentEval/gold_answers.json", "utf8")));
@@ -117,6 +118,16 @@ window.fetch = async (url, opts = {}) => {
     });
   }
   if (url.includes("/evaluations/rag/runs")) {
+    if (ragFailNext) {
+      ragFailNext = false;
+      ragProgress = {
+        status: "failed",
+        active: false,
+        error: "服务器缺少重排器配置",
+        finished: [],
+      };
+      return Response.json(ragProgress);
+    }
     ragProgress = {
       status: "running",
       active: true,
@@ -365,6 +376,11 @@ filter.dispatchEvent(new window.Event("change", { bubbles: true }));
 await tick();
 assert.equal(doc.querySelectorAll(".eval-case").length, 2);
 assert.match(doc.querySelector(".eval-case").textContent, /库外题 · 不计分/);
+ragFailNext = true;
+[...doc.querySelectorAll("button")].find((b) => b.textContent.includes("刷新报告")).click();
+for (let i = 0; i < 30 && !doc.querySelector(".warning"); i++) await tick();
+assert.match(doc.querySelector(".warning").textContent, /服务器缺少重排器配置/);
+assert.equal(doc.querySelectorAll(".eval-case").length, 0);
 window.location.hash = "agentEval";
 window.dispatchEvent(new window.Event("hashchange"));
 for (let i = 0; i < 20 && doc.querySelectorAll(".gold-case").length < 9; i++) await tick();

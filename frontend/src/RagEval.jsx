@@ -129,6 +129,10 @@ export function RagEval() {
           timer = setTimeout(() => follow(false), 1000);
           return;
         }
+        if (revision > 0 && current.status === "failed") {
+          setError(current.error || "RAG 评测失败");
+          return;
+        }
         const data = await request("/api/v1/evaluations/rag?mode=hybrid", { signal: controller.signal });
         if (!controller.signal.aborted) setReport(data);
       } catch (e) {
