@@ -17,6 +17,9 @@ from app.server.application import create_app
 from pipe_assessment_mcp import server, storage
 
 
+K_SWEEP_NEEDS_INPUTS = TASK_CASES[7][0].replace("在此基础上固定其余参数，", "")
+
+
 async def protocol(name, args):
     async with create_connected_server_and_client_session(server.server) as client:
         response = await client.call_tool(name, args)
@@ -66,6 +69,66 @@ class GraphProtocolTests(unittest.TestCase):
             self.assertIn(expected, answer["text"])
         self.assertFalse(any(e["type"] in ("chart", "clarification_required") for e in events))
 
+    def test_k_sensitivity_reports_unavailable_baseline_tool(self):
+        async def older_mcp(name, args):
+            if name == "suggest_ri_sweep_baseline":
+                raise RuntimeError("unknown tool")
+            return await protocol(name, args)
+
+        with (
+            TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"LANGGRAPH_DB": tmp + "/db", "RULE_FIXTURE": "0"}),
+            patch("app.settings.CHAT_READY", False),
+            patch("app.agent.workflow.index_calculation.structured") as extractor,
+        ):
+            (events,) = self.exercise([TASK_CASES[7][0]], build_calculation(older_mcp))
+
+        extractor.assert_not_called()
+        self.assertEqual(events[-1]["status"], "blocked")
+        self.assertIn("无法调用自动选参工具", events[-1]["text"])
+        self.assertFalse(any(e["type"] in {"clarification_required", "chart"} for e in events))
+
+    def test_k_sensitivity_completes_with_a_labeled_example(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch.dict(
+                os.environ,
+                {"LANGGRAPH_DB": tmp + "/db", "MCP_DATA_DIR": tmp, "RULE_FIXTURE": "0"},
+            ),
+            patch("app.settings.CHAT_READY", False),
+        ):
+            events, assessment = self.exercise(
+                [
+                    TASK_CASES[7][0],
+                    "请按现场实测数据计算并画图。" + TASK_CASES[7][0],
+                ],
+                build_calculation(protocol),
+            )
+            (explicit,) = self.exercise(
+                [TASK_CASES[7][0] + " 固定 F=6、E=6、T=0。"],
+                build_calculation(protocol),
+            )
+
+        answer = events[-1]
+        self.assertEqual(assessment[-1]["status"], "waiting_input", assessment[-1]["text"])
+        self.assertFalse(any(e.get("tool") == "calculate_index" for e in assessment))
+        explicit_chart = next(e for e in explicit if e["type"] == "chart")
+        self.assertEqual([Decimal(y) for _, y in explicit_chart["points"]],
+                         list(map(Decimal, ("4.5", "4.8", "5.1", "5.5"))))
+        self.assertEqual(answer["status"], "completed", answer["text"])
+        self.assertFalse(any(e["type"] == "clarification_required" for e in events))
+        self.assertEqual(sum(e.get("tool") == "calculate_index" for e in events), 4)
+        self.assertEqual(sum(e.get("tool") == "plot_curve" for e in events), 1)
+        chart = next(e for e in events if e["type"] == "chart")
+        self.assertEqual([(int(x), Decimal(y)) for x, y in chart["points"]],
+                         list(zip((0, 3, 6, 10), map(Decimal, ("3.65", "3.95", "4.25", "4.65")))))
+        self.assertEqual(chart["guides"], [{"value": "4", "label": "Ⅱ/Ⅲ"}])
+        for fact in ("F = 5", "E = 3", "T = 0", "待审核", "中心商业", "应做修复计划", "应尽快修复"):
+            self.assertIn(fact, answer["text"])
+        self.assertEqual(answer["text"].count("\n| ---"), 1)
+        self.assertIn("600 mm ≤ D ≤ 1000 mm", answer["text"])
+        self.assertIn("一般土层", answer["text"])
+
     def test_curve_protocol_and_rule_gate(self):
         with (
             TemporaryDirectory() as tmp,
@@ -80,7 +143,7 @@ class GraphProtocolTests(unittest.TestCase):
             )
             self.assertEqual(unofficial[-1]["status"], "blocked")
             asked, done = self.exercise(
-                [TASK_CASES[7][0], "补充 F=6 E=6 T=0"],
+                [K_SWEEP_NEEDS_INPUTS, "补充 F=6 E=6 T=0"],
                 build_calculation(protocol, allow_fixture=True),
             )
             self.assertEqual(asked[-1]["status"], "waiting_input")
@@ -94,6 +157,38 @@ class GraphProtocolTests(unittest.TestCase):
             )
             self.assertEqual(list((storage.data_root() / "artifacts").iterdir()), [])
             self.assertEqual(done[-1]["status"], "completed")
+
+    def test_missing_parameter_reference_keeps_pending_assessment(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"LANGGRAPH_DB": tmp + "/db", "MCP_DATA_DIR": tmp, "RULE_FIXTURE": "0"}),
+            patch("app.settings.CHAT_READY", False),
+        ):
+            first, guide, partial, remaining, done = self.exercise(
+                [
+                    "帮我算一下这条管道的修复指数 RI。",
+                    "给出缺失参数的取值参考。",
+                    "F=5、K=6",
+                    "剩余参数怎么取？",
+                    "E=3、T=0",
+                ],
+                build_calculation(protocol),
+            )
+        for turn in (first, guide, partial, remaining):
+            self.assertEqual(turn[-1]["status"], "waiting_input", turn[-1]["text"])
+            self.assertEqual(turn[-1]["task_id"], first[-1]["task_id"])
+            self.assertFalse(any(e.get("tool") in {"calculate_index", "plot_curve"} for e in turn))
+        checklist = next(b for b in first[-1]["blocks"] if b["type"] == "table")
+        self.assertEqual(checklist["columns"], ["缺失参数", "作用", "请提供", "规程出处"])
+        self.assertEqual(
+            [row[-1] for row in checklist["rows"]],
+            ["8.3.1、8.3.2", "表8.3.4-1", "表8.3.4-2", "表8.3.4-3"],
+        )
+        for fact in ("Smax", "0、3、6、10", "0、6、8、10"):
+            self.assertIn(fact, guide[-1]["text"])
+        self.assertNotIn("管段结构性缺陷参数", remaining[-1]["text"])
+        self.assertNotIn("地区重要性参数", remaining[-1]["text"])
+        self.assertEqual(done[-1]["status"], "completed")
 
     def test_unpublished_formula_asks_then_calculates_from_worksheet(self):
         with (
@@ -109,7 +204,7 @@ class GraphProtocolTests(unittest.TestCase):
                 [TASK_CASES[8][0]], build_calculation(protocol)
             )
             asked, done = self.exercise(
-                [TASK_CASES[7][0], "F=6、E=6、T=0，按刚才那四个 K 画图。"],
+                [K_SWEEP_NEEDS_INPUTS, "F=6、E=6、T=0，按刚才那四个 K 画图。"],
                 build_calculation(protocol),
             )
         text = missing[-1]["text"]
@@ -133,6 +228,49 @@ class GraphProtocolTests(unittest.TestCase):
             list(map(Decimal, ["4.5", "4.8", "5.1", "5.5"])),
         )
         self.assertIn("Ⅲ", done[-1]["text"])
+
+    def test_k_sensitivity_keeps_explanation_and_results_in_separate_turns(self):
+        with (
+            TemporaryDirectory() as tmp,
+            patch.dict(os.environ, {"LANGGRAPH_DB": tmp + "/db", "MCP_DATA_DIR": tmp}),
+            patch("app.settings.CHAT_READY", False),
+        ):
+            os.environ.pop("RULE_FIXTURE", None)
+            asked, guide, f_guide, done = self.exercise(
+                [K_SWEEP_NEEDS_INPUTS, "F E T 的取值范围", "F 还是不明确", "F、E、T 都是10"],
+                build_calculation(protocol),
+            )
+        self.assertEqual(asked[-1]["status"], "waiting_input")
+        self.assertEqual(asked[-1]["text"].count("中心商业"), 1)
+        self.assertNotIn("Smax", asked[-1]["text"])
+        self.assertFalse(any(e.get("tool") in {"calculate_index", "plot_curve"} for e in asked))
+        self.assertEqual(guide[-1]["status"], "completed", guide[-1]["text"])
+        self.assertNotEqual(guide[-1]["task_id"], asked[-1]["task_id"])
+        self.assertIn("Smax", guide[-1]["text"])
+        self.assertIn("0、3、6、10", guide[-1]["text"])
+        self.assertIn("0、6、8、10", guide[-1]["text"])
+        self.assertFalse(any(e.get("tool") in {"calculate_index", "plot_curve"} for e in guide))
+        self.assertEqual(f_guide[-1]["status"], "completed", f_guide[-1]["text"])
+        self.assertIn("F = 5", f_guide[-1]["text"])
+        self.assertIn("纵向净距", f_guide[-1]["text"])
+        self.assertIn("直接指定", f_guide[-1]["text"])
+        self.assertFalse(any(e.get("tool") in {"calculate_index", "plot_curve"} for e in f_guide))
+        self.assertEqual(done[-1]["status"], "completed", done[-1]["text"])
+        self.assertNotIn("中心商业", done[-1]["text"])
+        self.assertNotIn("Smax", done[-1]["text"])
+        chart = next(e for e in done if e["type"] == "chart")
+        self.assertEqual(
+            [(Decimal(x), Decimal(y)) for x, y in chart["points"]],
+            list(zip(map(Decimal, ["0", "3", "6", "10"]), map(Decimal, ["9", "9.3", "9.6", "10"]))),
+        )
+        self.assertEqual(chart["guides"][0]["value"], "7")
+        self.assertIn("Ⅳ", done[-1]["text"])
+        self.assertEqual(asked[-1]["task_id"], done[-1]["task_id"])
+        self.assertEqual(sum(e.get("tool") == "calculate_index" for e in done), 4)
+        self.assertEqual(sum(e.get("tool") == "plot_curve" for e in done), 1)
+        self.assertEqual(sum(block["type"] == "table" for block in done[-1]["blocks"]), 1)
+        refs = {event["evidence_id"]: event["clause_no"] for event in done if event["type"] == "evidence"}
+        self.assertIn("表8.3.5", [refs[key] for key in done[-1]["citations"]])
 
     def test_question_nine_asks_then_plots_from_worksheet(self):
         with (

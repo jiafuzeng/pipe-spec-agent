@@ -31,7 +31,7 @@ function Curve({ data }) {
   const xTicks = new Set(xs).size <= 8 ? [...new Set(xs)] : yTicks.map((_, i) => xMin + (xMax - xMin) * i / 4);
   const label = `${data.y_axis} 随 ${data.x_axis} 的变化`;
   return <figure className="answer-chart">
-    <figcaption>{label}</figcaption>
+    <figcaption>{label}{data.fixed_parameters_summary && <small>（{data.fixed_parameters_summary}）</small>}</figcaption>
     <svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={label + "曲线"}>
       <rect x={left} y={top} width={plotRight - left} height={plotBottom - top} fill="#fffdf8" stroke="#d9d0c1" />
       {guides.length >= 2 && <rect
@@ -45,7 +45,7 @@ function Curve({ data }) {
       {yTicks.map(value => <line key={value} x1={left} x2={plotRight} y1={Y(value)} y2={Y(value)} stroke="#efe8da" />)}
       {guides.map(guide => <g key={guide.value}>
         <line x1={left} x2={plotRight} y1={Y(guide.value)} y2={Y(guide.value)} stroke="#9a6232" strokeDasharray="5 4" />
-        <text x={plotRight - 8} y={Y(guide.value) - 6} textAnchor="end" fill="#9a6232">{guide.label || formatTick(guide.value)}</text>
+        <text x={plotRight - 8} y={Y(guide.value) - 6} textAnchor="end" fill="#9a6232">{[guide.label, `${data.y_axis} = ${formatTick(guide.value)}`].filter(Boolean).join(" · ")}</text>
       </g>)}
       {data.reading?.grade && guides.length >= 2 && <text
         x={left + 10}

@@ -10,10 +10,12 @@
 python3.11 -m venv .venv
 .venv/bin/python -m pip install -r requirements.txt
 .venv/bin/python -m pip install -e ./pipe_assessment_mcp
-.venv/bin/pipe-assessment-mcp
+.venv/bin/python -m pipe_assessment_mcp
 ```
 
 计算 MCP 独立进程：提供 Schema、查分、RI·MI 和结构化图表数据，**不含**条文检索。检索在 API 进程内完成；MCP 离线时导入与条文问答仍可用。
+
+MCP 是独立进程。修改 `pipe_assessment_mcp/` 后，在 MCP 终端停止并重新启动。API 的热重载只覆盖 `app/`，不会更新 MCP 的工具列表。
 
 另开两个终端，分别运行 API 和前端：
 

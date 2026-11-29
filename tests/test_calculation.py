@@ -4,11 +4,29 @@ from decimal import Decimal
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from pipe_assessment_mcp.domain import evaluate, missing_fields
+from pipe_assessment_mcp.domain import evaluate, missing_fields, suggest_ri_baseline, worksheet
 from pipe_assessment_mcp.storage import load_results_by_digest, save_result
 
 
 class CalculationTests(unittest.TestCase):
+    def test_ri_sweep_baseline_follows_rule_bands_and_requested_k_values(self):
+        rule = worksheet("RI")
+        current = suggest_ri_baseline(rule, ["0", "3", "6", "10"])
+        limited = suggest_ri_baseline(rule, ["0", "3"])
+        self.assertNotEqual(current, limited)
+        self.assertNotEqual(
+            evaluate(rule, dict(limited["parameters"], K="0"))["grade"],
+            evaluate(rule, dict(limited["parameters"], K="3"))["grade"],
+        )
+
+        rule["paired_defect_rules"]["diameters"] = [{"E": "6"}]
+        rule["paired_defect_rules"]["soils"] = {"粉砂层": "10"}
+        changed = suggest_ri_baseline(rule, ["0", "3", "6", "10"])
+        self.assertEqual(changed["parameters"]["E"], "6")
+        self.assertEqual(changed["parameters"]["T"], "10")
+        self.assertEqual(changed["basis"]["soil"], "粉砂层")
+        self.assertEqual(changed["basis"]["diameter"], {"E": "6"})
+
     def test_cal03_grade_boundary(self):
         rule = dict(
             fields=[dict(name="X", minimum=0, maximum=10)],

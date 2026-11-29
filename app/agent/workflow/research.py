@@ -12,6 +12,9 @@ from app.agent.answers import REFUSAL
 from app.agent.language import _chat
 from app.agent.state import State
 from app.agent.tools import emit, search_evidence
+
+# 无证据 / 检索失败时单元格的占位文本，汇总时整段丢弃而不是逐条复读。
+_NO_SUPPORT = (REFUSAL, "检索失败，未能核对。")
 from log import trace
 
 
@@ -630,29 +633,36 @@ async def summarize(state):
             "| 比较项 | " + " | ".join(dimensions) + " |",
             "| " + " | ".join(["---"] * (1 + len(dimensions))) + " |",
         ]
+    wrote = False
     for task in state["tasks"]:
         row = by_id[task["id"]]
         if matrix:
-            cells = [
-                task["topic"],
-                *[
-                    cell_text(row, d) if d in task["dimensions"] else "—"
-                    for d in dimensions
-                ],
-            ]
+            cells = [task["topic"]]
+            for d in dimensions:
+                body = cell_text(row, d) if d in task["dimensions"] else "—"
+                cells.append("—" if body in _NO_SUPPORT else body)
+            if all(c == "—" for c in cells[1:]):
+                continue
+            wrote = True
             lines.append(
                 "| "
                 + " | ".join(c.replace("|", "\\|").replace("\n", " ") for c in cells)
                 + " |"
             )
         else:
+            parts = []
+            for d in task["dimensions"]:
+                body = cell_display(task, row, d)
+                if body in _NO_SUPPORT:
+                    continue
+                parts.append(body if d == "依据" else d + "：" + body)
+            if not parts:
+                continue
+            wrote = True
             lines.append("### " + task["topic"])
-            lines.extend(
-                cell_display(task, row, d)
-                if d == "依据"
-                else d + "：" + cell_display(task, row, d)
-                for d in task["dimensions"]
-            )
+            lines.extend(parts)
+    if not wrote:
+        lines = [REFUSAL]
     note = difference_paragraph(state, by_id)
     if note:
         lines.extend(["", note])
@@ -723,8 +733,9 @@ async def summarize(state):
         lines.extend(["\n**结论**", *(decisions or ["当前证据尚不足以核对选择结论。"])])
         if not decisions:
             outcome = "partial"
-    if not evidence and outcome == "completed":
-        lines = [REFUSAL]
+    if not evidence:
+        failed = any(r["status"] == "failed" for r in state["rows"])
+        lines = ["检索失败，未能核对。"] if failed else [REFUSAL]
     lines = _with_known_limits(state, lines)
     return dict(
         draft_answer="\n".join(lines),

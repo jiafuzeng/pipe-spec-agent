@@ -10,10 +10,26 @@ function escapeHtml(text) {
     .replace(/"/g, "&quot;");
 }
 
+function renderMath(tex, displayMode) {
+  return katex.renderToString(String(tex).trim(), {
+    displayMode,
+    throwOnError: false,
+    strict: "ignore",
+  });
+}
+
 function inlineMarkdown(text) {
-  return escapeHtml(text)
-    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
-    .replace(/`([^`]+)`/g, "<code>$1</code>");
+  return String(text)
+    .split(/(\$(?!\$)[^$\n]+\$|\\\([^)\n]+\\\))/g)
+    .map((part) => {
+      const math =
+        /^\$(?!\$)([^$\n]+)\$$/.exec(part) || /^\\\(([^)\n]+)\\\)$/.exec(part);
+      if (math) return renderMath(math[1], false);
+      return escapeHtml(part)
+        .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+        .replace(/`([^`]+)`/g, "<code>$1</code>");
+    })
+    .join("");
 }
 
 function toLatex(body) {
@@ -35,20 +51,53 @@ function toLatex(body) {
 function formulaHtml(line) {
   let body = line.trim().replace(/。\s*$/, "");
   if (body.startsWith("**") && body.endsWith("**")) body = body.slice(2, -2).trim();
+  if (!body) return "";
   let note = "";
   const clause = /（([^）]+)）\s*$/.exec(body);
   if (clause) {
     note = clause[0];
     body = body.slice(0, -clause[0].length).trim();
   }
+  // 模型自带的 LaTeX 定界符：$$...$$ / \[...\] / $...$
+  const patterns = [/^\$\$([\s\S]+)\$\$$/, /^\\\[([\s\S]+)\\\]$/, /^\$(?!\$)([\s\S]+)\$$/];
+  for (const source of note ? [line.trim(), body] : [body]) {
+    for (const pattern of patterns) {
+      const math = pattern.exec(source);
+      if (!math || !math[1].trim()) continue;
+      const caption =
+        source === body && note ? `<figcaption>${escapeHtml(note)}</figcaption>` : "";
+      return `<figure class="formula">${renderMath(math[1], true)}${caption}</figure>`;
+    }
+  }
   if (!/^(?:当\s*)?(?:Smax|S|F|RI|MI|n)\s*=/.test(body) && !/^当\s*Smax/.test(body)) return "";
-  const math = katex.renderToString(toLatex(body), {
-    displayMode: true,
-    throwOnError: false,
-    strict: "ignore",
-  });
+  const math = renderMath(toLatex(body), true);
   const caption = note ? `<figcaption>${escapeHtml(note)}</figcaption>` : "";
   return `<figure class="formula">${math}${caption}</figure>`;
+}
+
+/** 把跨行 $$ ... $$ 合并成单行，交给 formulaHtml 统一渲染。 */
+function joinDisplayMath(source) {
+  const out = [];
+  let pending = null;
+  for (const line of String(source).split("\n")) {
+    const head = line.trim();
+    if (pending === null) {
+      if (head.startsWith("$$") && !(head.length > 4 && head.endsWith("$$"))) {
+        pending = head.slice(2);
+      } else {
+        out.push(line);
+      }
+      continue;
+    }
+    if (head.endsWith("$$")) {
+      out.push("$$" + pending.replace(/\n/g, " ") + " " + head.slice(0, -2) + "$$");
+      pending = null;
+    } else {
+      pending += "\n" + line;
+    }
+  }
+  if (pending !== null) out.push("$$" + pending.replace(/\n/g, " ") + "$$");
+  return out.join("\n");
 }
 
 /**
@@ -56,7 +105,7 @@ function formulaHtml(line) {
  * @returns {string}
  */
 export function renderMarkdown(source) {
-  const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
+  const lines = joinDisplayMath(String(source || "").replace(/\r\n/g, "\n")).split("\n");
   const html = [];
   let list = null; // { ordered: bool, items: string[] }
 
@@ -77,13 +126,17 @@ export function renderMarkdown(source) {
 
   for (let i = 0; i < lines.length; i++) {
     const raw = lines[i];
-    if (raw.startsWith("|") && /^\|(?:\s*:?-{3,}:?\s*\|)+$/.test(lines[i + 1] || "")) {
+    if (raw.trimStart().startsWith("|") && /^\|(?:\s*:?-{3,}:?\s*\|)+$/.test((lines[i + 1] || "").trimStart())) {
       flushList();
-      const headers = cells(raw).map(c => `<th>${c}</th>`).join("");
+      const headCells = cells(raw);
+      const headers = headCells.map(c => `<th>${c}</th>`).join("");
       const rows = [];
       i++;
-      while (lines[i + 1]?.startsWith("|")) {
-        rows.push("<tr>" + cells(lines[++i]).map(c => `<td>${c}</td>`).join("") + "</tr>");
+      while (lines[i + 1]?.trimStart().startsWith("|")) {
+        const row = cells(lines[++i]);
+        while (row.length < headCells.length) row.push("");
+        if (row.length > headCells.length) row.length = headCells.length;
+        rows.push("<tr>" + row.map(c => `<td>${c}</td>`).join("") + "</tr>");
       }
       html.push(`<div class="answer-table-scroll" role="region" aria-label="回答表格" tabindex="0"><table><thead><tr>${headers}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`);
       continue;

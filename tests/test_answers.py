@@ -165,3 +165,11 @@ class SummaryTests(unittest.TestCase):
     def test_empty_evidence(self):
         self.assertIsNone(grounded_summary([]))
         self.assertIn("无相关规定", REFUSAL)
+
+    def test_answer_blocks_pads_short_table_rows(self):
+        from app.agent.utils.answer_blocks import answer_blocks
+
+        blocks = answer_blocks("说明\n\n| 方法 | 条款 |\n| --- | --- |\n| CCTV |\n后续说明")
+        table = next(b for b in blocks if b["type"] == "table")
+        self.assertEqual(table["rows"], [["CCTV", ""]])
+        self.assertIn("后续说明", blocks[-1]["text"])

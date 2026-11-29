@@ -25,6 +25,7 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                         {
                             "get_calculation_schema",
                             "calculate_index",
+                            "suggest_ri_sweep_baseline",
                             "plot_curve",
                             "plot_comparison",
                             "lookup_defect_score",

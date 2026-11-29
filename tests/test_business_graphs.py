@@ -413,6 +413,71 @@ class ExcerptTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("井盖埋没", text)
         self.assertIn("管道检测之前", text)
 
+    async def test_uncovered_question_answers_with_one_refusal(self):
+        from app.agent.answers import REFUSAL
+        from app.agent.workflow.research import summarize
+
+        tasks = [
+            {"id": f"t-{i}", "topic": topic, "dimensions": ["依据"]}
+            for i, topic in enumerate(("CJJ 181", "管道阴极保护", "要求"))
+        ]
+        rows = [
+            {"id": f"t-{i}", "status": "succeeded", "verified": True, "cells": {}}
+            for i in range(3)
+        ]
+        state = {
+            "original_query": "CJJ 181 对管道阴极保护有什么要求？",
+            "query": "CJJ 181 对管道阴极保护有什么要求？",
+            "intent": "retrieve",
+            "task_id": "t",
+            "tasks": tasks,
+            "rows": rows,
+            "resume_data": {},
+        }
+        with patch("app.settings.CHAT_READY", False):
+            result = await summarize(state)
+        self.assertEqual(result["draft_answer"], REFUSAL)
+        self.assertNotIn("###", result["draft_answer"])
+
+    async def test_uncovered_section_is_dropped_from_partial_answer(self):
+        from app.agent.answers import REFUSAL
+        from app.agent.workflow.research import summarize
+
+        tasks = [
+            {"id": "t-1", "topic": "CCTV 检测要求", "dimensions": ["依据"]},
+            {"id": "t-2", "topic": "井盖材质要求", "dimensions": ["依据"]},
+        ]
+        rows = [
+            {
+                "id": "t-1",
+                "status": "succeeded",
+                "verified": True,
+                "cells": {
+                    "依据": {
+                        "evidence_id": "e1",
+                        "clause_no": "4.1.1",
+                        "quote": "电视检测不应带水作业，管道内水位不应大于管道直径的20%。",
+                    }
+                },
+            },
+            {"id": "t-2", "status": "succeeded", "verified": True, "cells": {}},
+        ]
+        state = {
+            "original_query": "CCTV 检测要求，以及井盖材质要求",
+            "query": "CCTV 检测要求，以及井盖材质要求",
+            "intent": "retrieve",
+            "task_id": "t",
+            "tasks": tasks,
+            "rows": rows,
+            "resume_data": {},
+        }
+        with patch("app.settings.CHAT_READY", False):
+            result = await summarize(state)
+        text = result["draft_answer"]
+        self.assertIn("不应带水作业", text)
+        self.assertNotIn("井盖材质要求", text)
+        self.assertNotIn(REFUSAL, text)
+
     async def test_manhole_items_are_written_out_instead_of_table_dump(self):
         from app.agent.workflow.research import summarize
 

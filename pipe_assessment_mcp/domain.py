@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from decimal import Decimal, InvalidOperation
+from math import ceil, floor
 from pathlib import Path
 
 PDF_SHA = "caf966e093bb99f59e73aa3b48a617b7fb08407b56a06b54036c26c27071178a"
@@ -238,6 +239,13 @@ def sweep_reading(rule, axis, rows):
         reading["table_max"] = plain_number(max(soil_values))
         reading["table_min"] = plain_number(min(soil_values))
     if len({row["grade"] for row in ordered}) != 1:
+        values = [numeric(row["value"]) for row in ordered]
+        lower, upper = min(values), max(values)
+        reading["guides"] = [
+            dict(value=plain_number(band["upper"]), label=f"{band['grade']}/{next_band['grade']}")
+            for band, next_band in zip(bands, bands[1:])
+            if band.get("upper") is not None and lower <= numeric(band["upper"]) < upper
+        ]
         return reading
     found = band_span(bands, ordered[0]["value"])
     band = found["band"]
@@ -309,6 +317,55 @@ def evaluate(rule, parameters):
         index_lower=plain_number(found["lower"]),
         index_upper=None if upper is None else plain_number(upper),
     )
+
+
+def suggest_ri_baseline(rule, k_values):
+    """Choose legal fixed values for a K sweep, preferring a visible grade change."""
+    policy = rule.get("paired_defect_rules") or {}
+    if not policy.get("diameters") or not policy.get("soils"):
+        return None
+    fields = {field["name"]: field for field in rule["fields"]}
+    ks = sorted(set(map(numeric, k_values)))
+    if len(ks) < 2:
+        return None
+    f_field = fields["F"]
+    minimum = max(numeric(f_field["minimum"]), numeric(policy["low_f"]))
+    maximum = numeric(f_field["maximum"])
+    if f_field.get("enum"):
+        fs = sorted(f for f in map(numeric, f_field["enum"]) if minimum <= f <= maximum)
+    else:
+        fs = range(ceil(minimum), floor(maximum) + 1)
+    diameter_rows = {numeric(row["E"]): row for row in reversed(policy["diameters"])}
+    # Prefer a pipe diameter band with a contribution and keep the soil effect small.
+    es = sorted(diameter_rows, key=lambda value: (value == 0, value))
+    soil_rows = {}
+    for name, score in policy["soils"].items():
+        soil_rows.setdefault(numeric(score), name)
+    fallback = None
+    for t in sorted(soil_rows):
+        for e in es:
+            for f in fs:
+                fixed = dict(F=plain_number(f), E=plain_number(e), T=plain_number(t))
+                try:
+                    grades = {evaluate(rule, dict(fixed, K=k))["grade"] for k in ks}
+                except ValueError:
+                    continue
+                crosses_grade = len(grades) > 1
+                candidate = dict(
+                    parameters=fixed,
+                    basis=dict(
+                        diameter=diameter_rows[e],
+                        soil=soil_rows[t],
+                        f_minimum=plain_number(minimum),
+                        f_maximum=plain_number(maximum),
+                        crosses_grade=crosses_grade,
+                    ),
+                )
+                if crosses_grade:
+                    return candidate
+                if fallback is None:
+                    fallback = candidate
+    return fallback
 
 
 def result_id(data):

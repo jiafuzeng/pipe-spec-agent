@@ -291,17 +291,29 @@ function Turn({ turn, live, cited, selected, onCite, onSelect }) {
   const thoughts = trace;
   const answers = turn.events.filter((e) => e.type === "answer");
   const latestAnswer = answers[answers.length - 1];
+  function tableCellText(text) {
+    // 表格单元格是数据而不是行文，保留与条款号相同的括注
+    return String(text)
+      .replace(/\s*〔[^〕]+〕/g, "")
+      .replace(/[ \t]{2,}/g, " ")
+      .trim();
+  }
   function answerDisplay(text) {
     const clauses = new Set(evidence.map((item) => item.clause_no));
     return String(text)
-      .replace(/（([^（）\n]+)）(?=[ \t]*(?:$|\n|\|))/g,
+      .replace(/（([^（）\n]+)）(?=[ \t]*(?:$|\n))/g,
         (marker, clause) => clauses.has(clause) ? "" : marker)
       .replace(/\s*〔[^〕]+〕/g, "")
       .replace(/[ \t]{2,}/g, " ")
       .trim();
   }
   function answerHtml(text) {
-    return renderMarkdown(answerDisplay(text));
+    // 表格行不做引用标记清理，避免删掉数据中的括注
+    const cleaned = String(text)
+      .split("\n")
+      .map((line) => (line.trimStart().startsWith("|") ? tableCellText(line) : answerDisplay(line)))
+      .join("\n");
+    return renderMarkdown(cleaned);
   }
   function citedIndexes(text, data) {
     const seen = new Set();
@@ -352,7 +364,7 @@ function Turn({ turn, live, cited, selected, onCite, onSelect }) {
       data.code ||
       JSON.stringify(data, null, 2);
     const partial = data.partial === true;
-    const asMarkdown = data.format === "markdown" || /[*_`#\-]/.test(String(raw));
+    const asMarkdown = data.format === "markdown" || /[*_`#$\-]/.test(String(raw));
     return (
       <div className={"reply-block" + (partial ? " streaming" : "")} key={key}>
         <div
@@ -361,7 +373,7 @@ function Turn({ turn, live, cited, selected, onCite, onSelect }) {
         >
           {data.blocks?.length ? data.blocks.map((block, index) =>
             block.type === "table" ? (
-              <AnswerTable key={index} columns={block.columns} rows={block.rows} display={answerDisplay} />
+              <AnswerTable key={index} columns={block.columns} rows={block.rows} display={tableCellText} />
             ) : (
               <div key={index} className="reply-md" dangerouslySetInnerHTML={{ __html: answerHtml(block.text) }} />
             )

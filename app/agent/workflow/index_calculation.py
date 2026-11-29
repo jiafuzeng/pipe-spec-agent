@@ -9,8 +9,10 @@ from decimal import Decimal, InvalidOperation
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
+from app.agent.answers import REFUSAL
 from app.agent.state import State
 from app.agent.tools import emit
+from app.agent.utils.answer_blocks import cells
 from app.agent.workflow.defect_inputs import observations
 from app.agent.workflow.research import structured
 from app.agent.workflow.runtime import run_branch
@@ -32,6 +34,8 @@ class CalcState(State, total=False):
     stated_soil: str
     side_notes: list
     chart: dict
+    illustrative: bool
+    baseline_basis: dict
 
 
 class Slot(BaseModel):
@@ -45,6 +49,11 @@ class Slots(BaseModel):
 
 
 NUMBER = r"[+-]?\d+(?:\.\d+)?"
+SHARED_VALUE = re.compile(
+    rf"^\s*(?P<names>[FEKTGD](?:\s*[,，、和及]\s*[FEKTGD])+)"
+    rf"\s*都\s*(?:是|为|[=＝])\s*(?P<value>{NUMBER})[\s。！!]*$",
+    re.I,
+)
 SWEEP = re.compile(
     r"([KT])\s*(?:分别)?\s*(?:=|取值?为?|为)\s*("
     + NUMBER
@@ -76,9 +85,128 @@ def usable_rule(rule, allow_fixture):
     return bool(allow_fixture and status == "approved" and mode == "fixture")
 
 
+def parameter_range_fields(query):
+    if not re.search(
+        r"取值范围|取值分档|有哪些取值|可以取哪些|(?:怎么|如何)(?:取值|取|定|算)"
+        r"|(?<![A-Za-z])F\s*(?:还是)?(?:不明确|不清楚)",
+        query,
+        re.I,
+    ):
+        return []
+    if re.search(r"调用.*工具|绘图|画图|曲线|[FEKTG]\s*[=＝]\s*\d", query, re.I):
+        return []
+    return list(dict.fromkeys(re.findall(r"(?<![A-Z])[FEKTG](?![A-Z])", query.upper())))
+
+
+def wants_missing_parameter_guidance(query):
+    return bool(
+        re.search(r"(?:缺失|剩余|缺少|未补齐|未提供|待补充|缺的)(?:的)?参数|参数(?:的)?取值参考", query)
+        and re.search(r"参考|范围|分档|取值|怎么取|如何取|怎么填|如何填", query)
+        and not re.search(r"[FEKTG]\s*[=＝]\s*[+-]?\d", query, re.I)
+    )
+
+
+PARAMETER_PROMPTS = {
+    "RI": {
+        "F": ("管段结构性缺陷参数", "反映管段结构性损坏程度", "检测评估得到的 F，或缺陷记录及纵向净距"),
+        "K": ("地区重要性参数", "反映管段所在地区的重要性", "按地区类别查表后的 K"),
+        "E": ("管道重要性参数", "反映管径对应的管道重要性", "E 或管径 D（mm）"),
+        "T": ("土质影响参数", "反映周边土质对修复评估的影响", "T 或土质类别及分级"),
+    },
+}
+
+
+def _parameter_range_answer(state, rule, requested, *, pending=False):
+    lines = []
+    answered = set()
+    fields = {field["name"]: field for field in rule["fields"]}
+    evidence = rule.get("evidence") or []
+    for name in requested:
+        field = fields.get(name)
+        if not field:
+            continue
+        refs = field.get("evidence_refs") or []
+        if name == "F" and {"8.3.1", "8.3.2"} <= set(references(rule)):
+            if pending:
+                lines.append(
+                    "- **F（管段结构性缺陷参数）** 根据该管段的缺陷类型、等级和纵向净距计算 S，"
+                    "结合最高缺陷分值 Smax，按条文确定 F。请提供检测评估值，或提供缺陷记录和净距"
+                    "（8.3.1、8.3.2）。"
+                )
+                answered.add(name)
+                continue
+            lines.append(
+                "- **F（管段结构性缺陷参数）** 先按缺陷类型和等级查分，"
+                "再结合缺陷的纵向净距计算 S，最后取 S 与最高缺陷分值 Smax 中较大者。"
+                "第 8.3.1、8.3.2 条给出计算方法，没有给 F 统一的分档或上限（8.3.1、8.3.2）。"
+                "\n\n"
+                "  **例如**，两处缺陷已查得 2 分和 5 分，纵向净距大于 1.5 m。"
+                "此时 S = (2 + 5) / 2 = 3.5，Smax = 5，所以 **F = 5**（8.3.1、8.3.2）。"
+                "\n\n"
+                "  本题只比较 K 的影响，可以直接指定一个固定的 F 做情景演示，"
+                "例如回复「演示用 F=5」。实际管段请填写检测评估得到的 F。"
+            )
+            answered.add(name)
+            continue
+        table = next(
+            (item for item in evidence if isinstance(item, dict)
+             and item.get("clause_no") in refs and item.get("layout_type") == "table"),
+            None,
+        )
+        if not table:
+            continue
+        rows = [row for line in table.get("quote", "").splitlines() if (row := cells(line))]
+        candidates = (
+            rows[-1][1:] if name == "T" and rows else [row[-1] for row in rows[2:]]
+        )
+        values = sorted({int(value) for value in candidates if re.fullmatch(r"[0-9]+", value)})
+        if values:
+            answered.add(name)
+            options = "、".join(map(str, values))
+            notes = {
+                "E": "，按管径查表，F < 4 时取 0",
+                "K": "，按地区类别查表，F < 4 时取 0",
+                "T": "，按土质类别及分级查表，F = 0 时取 0",
+            }
+            lines.append(
+                f"- **{name}（{field['label_zh']}）** 可取 {options}"
+                f"{notes.get(name, '')}{_cite([table['clause_no']])}。"
+            )
+            if pending and name in {"K", "E"}:
+                mappings = "；".join(
+                    f"{row[0].replace('$', '')}取 {row[-1]}"
+                    for row in rows[2:] if len(row) >= 2
+                )
+                if mappings:
+                    lines.append(f"  {mappings}。")
+            if pending and name == "T":
+                soils = (rule.get("alternate_inputs") or {}).get("soil_values") or {}
+                if soils:
+                    grouped = [
+                        "、".join(name for name, score in soils.items() if str(score) == str(value))
+                        + f"取 {value}"
+                        for value in values if str(value) in {str(score) for score in soils.values()}
+                    ]
+                    lines.append("  " + "；".join(grouped) + "。")
+    missing = [name for name in requested if name not in answered]
+    outcome = "completed"
+    if missing:
+        outcome = "partial" if answered else "blocked"
+        lines.append(f"{'、'.join(missing)}：{REFUSAL}" if answered else REFUSAL)
+    draft = "\n".join(lines)
+    return dict(
+        draft_answer=draft,
+        outcome=outcome,
+        evidence=_with_citations({**state, "rule": rule}, draft),
+    )
+
+
 def plan(state):
     original = state["original_query"]
     kind = "MI" if re.search(r"\bMI\b|养护指数", original, re.I) else "RI"
+    if parameter_range_fields(state["query"]):
+        emit("plan_step", dict(progress_id="calc-plan", text="正在查阅参数取值依据"))
+        return dict(kind=kind, wants_chart=False)
     chart = bool(
         re.search(r"曲线|绘图|画图|可视化", original)
         and not re.search(r"(?:不[要需用]?|无需)画图", original)
@@ -101,6 +229,7 @@ def waiting(state, text, params, axis, series):
     return dict(
         outcome="waiting_input",
         draft_answer=text,
+        evidence=_with_citations(state, text),
         resume_data=dict(
             params=params,
             version=state["rule"]["rule_version"],
@@ -110,7 +239,7 @@ def waiting(state, text, params, axis, series):
     )
 
 
-async def collect_parameters(state):
+async def collect_parameters(state, caller=call_tool):
     emit(
         "plan_step",
         dict(progress_id="calc-params", text=f"正在核对 {state['kind']} 的计算参数"),
@@ -163,6 +292,10 @@ async def collect_parameters(state):
             params.pop("soil", None)
         issues_soil = ""
     issues = []
+    missing_rows = []
+    guidance = bool(saved and wants_missing_parameter_guidance(q))
+    shared = SHARED_VALUE.fullmatch(q)
+    shared_names = re.findall(r"[FEKTGD]", shared["names"].upper()) if shared else []
     for field in rule["fields"]:
         name = field["name"]
         values = re.findall(
@@ -174,6 +307,8 @@ async def collect_parameters(state):
             q,
             re.I,
         )
+        if name in shared_names:
+            values.append(shared["value"])
         if re.search(re.escape(name) + r"\s*(?:不是|未知|不确定|待定)", q, re.I):
             params.pop(name, None)
             issues.append(f"{name} 尚未确认")
@@ -184,11 +319,28 @@ async def collect_parameters(state):
             params[name] = values[0]
             if name == "T" and "soil" in params and not match:
                 params.pop("soil")
+    illustrative = bool(
+        state["kind"] == "RI"
+        and axis == "K"
+        and state["wants_chart"]
+        and len(set(series)) >= 2
+        and not saved
+        and not params
+        and not issues
+        and not issues_soil
+        and re.search(
+            r"固定(?:其余|其他)(?:计算)?参数|(?:其余|其他)(?:计算)?参数(?:保持)?不变"
+            r"|(?:自行|任选|自选|假设|选取).{0,12}(?:固定值|演示参数|基准参数)",
+            q,
+        )
+        and not re.search(r"确认|追问|实测|实际|现场|某管|\d", q)
+        and rule.get("rule_mode") in {"published", "worksheet"}
+    )
     # Model may only extract explicitly quoted facts and cannot map soil/road classes.
     missing_fields = [
         f for f in rule["fields"] if f["name"] not in params and f["name"] != axis
     ]
-    if missing_fields and not issues:
+    if missing_fields and not issues and not illustrative and not guidance:
         extracted = await structured(
             Slots,
             "仅提取用户明示的确定参数，不推算、查表或提取假设值。逐项引用含字段名和值的原句。",
@@ -208,6 +360,29 @@ async def collect_parameters(state):
                 and slot.value in slot.quote
             ):
                 params[slot.name] = slot.value
+    baseline_basis = {}
+    if illustrative:
+        emit("plan_step", dict(
+            progress_id="calc-baseline",
+            text="已识别为 K 敏感性演示，优先选择能展示修复等级变化的基准参数",
+        ))
+        proposal = await invoke(
+            "suggest_ri_sweep_baseline",
+            dict(rule_version=rule["rule_version"], k_values=series),
+            caller,
+        )
+        if proposal.get("error") not in {None, "NO_DEMO_BASELINE", "INVALID_PARAMETER"}:
+            draft = (
+                _formula_note(state)
+                + "已识别为 RI 随 K 变化的演示。当前计算服务无法调用自动选参工具，"
+                "本轮曲线未生成。请确认 MCP 服务已加载当前版本后重试。"
+            )
+            return dict(outcome="blocked", draft_answer=draft, evidence=_with_citations(state, draft))
+        suggested = proposal.get("parameters") or {}
+        illustrative = isinstance(suggested, dict) and suggested.keys() == {"F", "E", "T"}
+        if illustrative:
+            params.update(suggested)
+            baseline_basis = proposal.get("basis") or {}
     for f in rule["fields"]:
         name = f["name"]
         values = ([params[name]] if name in params else []) + (
@@ -226,16 +401,14 @@ async def collect_parameters(state):
         if name == "T" and issues_soil:
             issues.append(issues_soil)
         elif (not values or (need_baseline and name not in params)) and not derived:
-            hint = f.get("description") or "用于计算该指标的参数项"
-            if name == "E" and "管径" not in hint:
-                hint += "；也可给出管径"
-            if name == "K" and "地区" not in hint:
-                hint += "；也可给出地区类别"
-            if name == "T" and "土质" not in hint:
-                hint += "；也可给出土质"
-            issues.append(
-                f"{name}（{f.get('label_zh', name)}）：{hint}。依据 {'、'.join(f.get('evidence_refs', []))}"
+            label = f.get("label_zh", name)
+            hint = f.get("description") or label
+            label, role, reply = PARAMETER_PROMPTS.get(state["kind"], {}).get(
+                name, (label, hint, f"确认后的 {name}")
             )
+            refs = f.get("evidence_refs") or []
+            source = "、".join(refs)
+            missing_rows.append((name, f"{name}（{label}）", role, reply, source, refs))
         for value in values:
             try:
                 number = Decimal(str(value))
@@ -256,15 +429,37 @@ async def collect_parameters(state):
         issues.append("请提供横轴 K 或 T 及至少两个不同的取值。")
     if series and (len(series) > 100 or len(set(series)) < 2):
         issues.append("曲线需要 2 至 100 个点，至少两个不同取值。")
-    if issues:
+    if guidance and missing_rows:
+        guide = _parameter_range_answer(state, rule, [row[0] for row in missing_rows], pending=True)
+        return waiting(
+            {**state, "evidence": guide["evidence"]},
+            "### 当前缺失参数的取值参考\n\n" + guide["draft_answer"]
+            + f"\n\n补齐这些参数后继续计算 {state['kind']}。",
+            params, axis, series,
+        )
+    if issues or missing_rows:
+        details = []
+        if missing_rows:
+            table = [
+                "| 缺失参数 | 作用 | 请提供 | 规程出处 |",
+                "| --- | --- | --- | --- |",
+            ]
+            table.extend("| " + " | ".join(row[1:5]) + " |" for row in missing_rows)
+            details.append("\n".join(table))
+        if issues:
+            details.append("\n".join("- " + issue for issue in issues))
+        if not issues:
+            issues = [row[1] for row in missing_rows]
         brief = issues[0] if len(issues) == 1 else f"{issues[0]}；另有 {len(issues) - 1} 项"
         emit("plan_step", dict(progress_id="calc-params", text="参数未齐，等待确认：" + brief))
+        sources = _cite([ref for row in missing_rows for ref in row[5]])
+        evidence = _with_citations(state, sources)
         return waiting(
-            state,
+            {**state, "evidence": evidence},
             "现在不能计算。补齐之前不调用计算工具。\n"
-            + _formula_note(state)
-            + "请补充或确认：\n"
-            + "\n".join("- " + x for x in issues),
+            + (_formula_note(state) if not saved else "")
+            + "### 请补充或确认\n\n"
+            + "\n\n".join(details),
             params,
             axis,
             series,
@@ -276,11 +471,13 @@ async def collect_parameters(state):
         known += f"；{axis} 取 {'、'.join(series)}"
     if stated_soil:
         known += f"（题面土质 {stated_soil}，计算按 {params['soil']}）"
-    emit("plan_step", dict(progress_id="calc-params", text="参数已齐：" + known))
+    emit("plan_step", dict(progress_id="calc-params", text=("采用演示参数：" if illustrative else "参数已齐：") + known))
     return dict(
         params=params,
         axis=axis,
         series=series,
+        illustrative=illustrative,
+        baseline_basis=baseline_basis,
         baseline=bool(series and "defects" in params and not defer_soil),
         caveat=caveat,
         stated_soil=stated_soil,
@@ -296,35 +493,103 @@ def references(record):
     return refs
 
 
-def _embedded_quotes(rule, clauses):
-    lines = []
-    for item in rule.get("evidence") or []:
-        if not isinstance(item, dict) or item.get("clause_no") not in clauses:
-            continue
-        quote = str(item.get("quote") or "").strip()
-        line = quote + "（" + item["clause_no"] + "）"
-        if len(quote) >= 8 and line not in lines:
-            lines.append(line)
-    return "\n".join(lines)
-
-
 def _formula_note(state):
     query = state["original_query"]
-    if not needs_formula_text(query):
-        return ""
     rule = state["rule"]
-    allowed = set(references(rule))
-    quotes = []
-    for item in state.get("evidence") or []:
-        if isinstance(item, dict) and item.get("clause_no") in allowed and item.get("quote"):
-            line = item["quote"] + "（" + item["clause_no"] + "）"
-            if line not in quotes:
-                quotes.append(line)
-    embedded = ""
-    if re.search(r"分档|K", query):
-        embedded = _embedded_quotes(rule, {"表8.3.4-1"})
-    head = f"{rule.get('formula', '')}（{'、'.join(references(rule))}）"
-    return "\n".join(part for part in (head, *quotes, embedded) if part) + "\n"
+    formula = rule.get("formula")
+    if not formula or not needs_formula_text(query):
+        return ""
+    clause = "8.3.4" if state["kind"] == "RI" else "8.4.4"
+    parts = [formula + _cite([clause] if clause in references(rule) else [])]
+    if "分档" in query and re.search(r"地区重要性|\bK\b", query, re.I):
+        table = _k_source_table(state)
+        if table:
+            parts.extend(["**地区重要性参数 K（表8.3.4-1）**", table])
+    return "\n\n".join(parts) + "\n\n"
+
+
+def _k_source_table(state):
+    for item in [*state["rule"].get("evidence", []), *(state.get("evidence") or [])]:
+        if isinstance(item, dict) and item.get("clause_no") == "表8.3.4-1":
+            quote = (item.get("quote") or "").strip()
+            if re.search(r"(?m)^\s*\|", quote):
+                return quote
+    return ""
+
+
+def _illustrative_k_report(state, results):
+    reading = (state.get("chart") or {}).get("reading") or {}
+    formula = state["rule"]["formula"]
+    basis = state.get("baseline_basis") or {}
+    diameter = basis.get("diameter") or {}
+    lower, upper = diameter.get("lower"), diameter.get("upper")
+    span = []
+    if lower is not None:
+        span.append(f"{lower} mm {'≤' if diameter.get('include_lower') else '<'} D")
+    if upper is not None:
+        operator = "≤" if diameter.get("include_upper") else "<"
+        span.append(f"{operator} {upper} mm" if span else f"D {operator} {upper} mm")
+    f, e, t = (state["params"][name] for name in ("F", "E", "T"))
+    e_basis = f"（{' '.join(span)}）" if span else ""
+    t_basis = f"（{basis['soil']}）" if basis.get("soil") else ""
+    f_basis = (
+        f"F 在本次可用的 {basis['f_minimum']}–{basis['f_maximum']} 范围内选取"
+        + ("，用来展示所选 K 档位之间的等级变化" if basis.get("crosses_grade") else "")
+        + "。"
+        if basis.get("f_minimum") is not None else ""
+    )
+    blocks = [
+        formula + "（8.3.4）",
+        "F 为管段结构性缺陷参数，K 为地区重要性参数，E 为管道重要性参数，"
+        "T 为土质影响参数。（8.3.1、8.3.4）",
+        f"**演示固定参数** F = {f}，E = {e}{e_basis}，T = {t}{t_basis}。{f_basis}"
+        "（8.3.1、表8.3.4-1、表8.3.4-2、表8.3.4-3）",
+    ]
+    if reading.get("expression"):
+        blocks.append("代入得 " + reading["expression"] + "。")
+    categories = {}
+    for line in _k_source_table(state).splitlines():
+        cells_in_row = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if len(cells_in_row) == 2 and cells_in_row[1].strip("$").isdigit():
+            category, value = cells_in_row
+            categories[int(value.strip("$"))] = category.replace("$", "")
+    rows = [
+        "| K | 地区类别（表8.3.4-1） | RI | 修复等级（表8.3.5） |",
+        "| --- | --- | --- | --- |",
+    ]
+    ordered = sorted(results, key=lambda row: Decimal(str(row["parameters"]["K"])))
+    by_k = {int(Decimal(str(row["parameters"]["K"]))): row for row in ordered}
+    for k in sorted(categories.keys() | by_k.keys()):
+        row = by_k.get(k, {})
+        rows.append(f"| {k} | {categories.get(k, '—')} | {row.get('value', '—')} | {row.get('grade', '—')} |")
+    blocks.append("\n".join(rows))
+    if state["rule"].get("rule_mode") == "worksheet":
+        blocks.append("本次使用待审核规则进行示例计算。")
+    if reading.get("coefficient") and ordered:
+        first, last = ordered[0], ordered[-1]
+        text = (
+            f"K 每增加 1，RI 增加 {Decimal(reading['coefficient']):.2f}。"
+            f"K 从 {first['parameters']['K']} 增至 {last['parameters']['K']}，"
+            f"RI 从 {first['value']} 升至 {last['value']}。"
+            "图中连线用于展示离散档位的变化趋势。"
+        )
+        guides = (state.get("chart") or {}).get("guides") or []
+        for before, after in zip(ordered, ordered[1:]):
+            if before["grade"] != after["grade"]:
+                boundaries = [
+                    guide["value"] for guide in guides
+                    if Decimal(before["value"]) <= Decimal(guide["value"]) < Decimal(after["value"])
+                ]
+                crossing = "跨过 " + "、".join(f"RI = {value}" for value in boundaries) + " 的分界，" if boundaries else ""
+                text += (
+                    f"K 从 {before['parameters']['K']} 增至 {after['parameters']['K']} 时，"
+                    f"{crossing}修复建议由 {before['grade']} 级「{before['recommendation']}」"
+                    f"变为 {after['grade']} 级「{after['recommendation']}」。（表8.3.5）"
+                )
+        if first["grade"] == last["grade"]:
+            text += f"各点均为 {first['grade']} 级，{first['recommendation']}。（表8.3.5）"
+        blocks.append("### 工程含义\n" + text)
+    return blocks
 
 
 def _cite(refs):
@@ -414,40 +679,35 @@ def _result_lines(res):
 def _curve_lines(state, results):
     axis = state["axis"]
     kind = state["kind"]
+    chart = state.get("chart") or {}
+    reading = chart.get("reading") or {}
+    ordered = sorted(results, key=lambda row: Decimal(str(row["parameters"][axis])))
+    first, last = ordered[0], ordered[-1]
+    grades = {row["grade"] for row in results}
+    grade_ref = "表8.3.5"
+    basis = _cite([grade_ref]) if kind == "RI" and grade_ref in references(state["rule"]) else ""
+    summary = (
+        f"{axis} 从 {first['parameters'][axis]} 变为 {last['parameters'][axis]}，"
+        f"{kind} 从 {first['value']} 变为 {last['value']}。"
+    )
+    if len(grades) == 1:
+        summary += f"各组同为 {first['grade']} 级{basis}。"
+    else:
+        summary += f"等级随 {axis} 变化，处置建议按各组等级确定{basis}。"
+    if reading.get("coefficient") is not None:
+        coefficient = Decimal(str(reading["coefficient"]))
+        direction = "增加" if coefficient > 0 else "减少"
+        effect = f"{direction} {abs(coefficient)}" if coefficient else "保持不变"
+        summary += f"{axis} 每增加 1，{kind} {effect}。"
     lines = [f"### {kind} 随 {axis} 变化", f"| {axis} | {kind} | 等级 |", "| --- | --- | --- |"]
     for res in results:
         lines.append(
             f"| {res['parameters'][axis]} | {res['value']} | {res['grade']} |"
         )
-    chart = state.get("chart") or {}
-    if chart.get("points"):
-        x1, y1 = chart["points"][0]
-        x2, y2 = chart["points"][-1]
-        lines.append(
-            f"其余参数固定，{axis} 从 {x1} 到 {x2}，{kind} 从 {y1} 变为 {y2}。"
-        )
-    lines.append(_decision_line(state, results))
-    return lines
+    return lines, summary
 
 
-def _reading_suffix(state, same_grade):
-    reading = (state.get("chart") or {}).get("reading") or {}
-    parts = []
-    if reading.get("expression"):
-        parts.append(reading["expression"] + "。")
-    if same_grade and reading.get("band_lower") and reading.get("band_upper"):
-        parts.append(
-            f"这些取值都大于 {reading['band_lower']}、不超过 {reading['band_upper']}。"
-        )
-    cross = reading.get("cross_above") or {}
-    if same_grade and cross.get("above") and cross.get("grade"):
-        parts.append(
-            f"要进入 {cross['grade']} 级，{cross['axis']} 需大于 {cross['above']}。"
-        )
-    return "".join(parts)
-
-
-def _decision_line(state, results, *, with_reading=True):
+def _decision_line(state, results):
     axis, kind = state["axis"], state["kind"]
     label = "修复" if kind == "RI" else "养护"
     grades = [res["grade"] for res in results]
@@ -472,14 +732,12 @@ def _decision_line(state, results, *, with_reading=True):
             trend = ""
         return (
             f"这些取值的{label}等级均为 {grades[0]}，{label}建议保持为：{advice}。{trend}"
-            + (_reading_suffix(state, True) if with_reading else "")
         )
     pairs = "、".join(
         f"{axis}={res['parameters'][axis]} 为 {res['grade']} 级" for res in results
     )
     return (
         f"{label}等级随 {axis} 变化：{pairs}。应按变化后的等级执行对应处置。"
-        + (_reading_suffix(state, False) if with_reading else "")
     )
 
 
@@ -878,7 +1136,7 @@ def _influence_section(state, results, kind, label):
             lines.append(
                 f"| {value} | {res['value']} | {res['grade']} | {res['recommendation']} |"
             )
-    lines.extend(["", "**等级是否变化**", "", _decision_line(state, results, with_reading=False)])
+    lines.extend(["", "**等级是否变化**", "", _decision_line(state, results)])
     band = _band_paragraph(reading, kind, axis, label)
     if band:
         lines.extend(["", "**分档**", "", band])
@@ -898,10 +1156,14 @@ def report(state):
     )
     paired = any(_metrics(res.get("intermediate_steps")) for res in results)
     blocks = _calculation_book(state, results) if paired else []
-    if not paired:
+    if state.get("illustrative"):
+        blocks = _illustrative_k_report(state, results)
+    elif not paired:
         note = _formula_note(state).strip()
-        if note:
+        if note and not state.get("resume_data") and "分档" in state["original_query"]:
             blocks.append(note)
+        else:
+            note = ""
         chart = state.get("chart") or {}
         if state.get("baseline") and results:
             body = _result_lines(results[0])
@@ -909,14 +1171,25 @@ def report(state):
                 body = body[1:]
             blocks.append("### 本次计算\n" + "\n".join(body))
             if chart and len(results) > 1:
-                blocks.append("\n".join(_curve_lines(state, results[1:])))
-        elif chart and results:
-            head = [] if note else [results[0]["formula"]]
-            head.extend(_fixed_lines(results, state["axis"]))
+                curve, summary = _curve_lines(state, results[1:])
+                blocks.append("\n".join([summary, "", *curve]))
+        elif state.get("axis") and len(results) > 1:
+            reading = chart.get("reading") or {}
+            head = []
+            formula = reading.get("expression") or ("" if note else results[0]["formula"])
+            if formula:
+                clause = "8.3.4"
+                basis = _cite([clause]) if state["kind"] == "RI" and clause in references(state["rule"]) else ""
+                head.append(formula + basis)
+            fixed = _fixed_lines(results, state["axis"])
+            if fixed:
+                head.append("固定参数 " + "，".join(line.removeprefix("- ") for line in fixed))
             head.extend(_derivation_lines(results[0].get("intermediate_steps")))
+            curve, summary = _curve_lines(state, results)
+            blocks.insert(0, summary)
             if head:
                 blocks.append("\n".join(head))
-            blocks.append("\n".join(_curve_lines(state, results)))
+            blocks.append("\n".join(curve))
         else:
             blocks.extend("\n".join(_result_lines(res)) for res in results)
     if not paired:
@@ -941,7 +1214,7 @@ def report(state):
             series=list(state["series"]),
         )
     confirmed = dict(state.get("confirmed", {}))
-    if state["results"]:
+    if state["results"] and not state.get("illustrative"):
         subject = dict(confirmed.get(state["subject_id"], {}))
         subject[state["kind"] + "/" + state["rule"]["rule_version"]] = dict(
             state["params"]
@@ -961,14 +1234,22 @@ def report(state):
 
 
 def build_calculation(caller=call_tool, *, allow_fixture=False):
+    async def collect(state):
+        return await collect_parameters(state, caller)
+
     async def schema(state):
         args = {"calculation_type": state["kind"]}
         question = state["original_query"]
-        if needs_domain_rule(question) or needs_formula_text(question):
+        requested = parameter_range_fields(state["query"])
+        if requested or needs_domain_rule(question) or needs_formula_text(question):
             args["include_worksheet"] = True
         rule = await invoke("get_calculation_schema", args, caller)
         if rule.get("error"):
             return dict(outcome="blocked", draft_answer="规则服务不可用，未执行计算。")
+        if requested:
+            if not usable_rule(rule, allow_fixture):
+                return dict(outcome="blocked", draft_answer=REFUSAL)
+            return _parameter_range_answer(state, rule, requested)
         if not usable_rule(rule, allow_fixture):
             reason = rule.get("reason") or "本次计算缺少已发布的正式规则。"
             emit("plan_step", dict(text=reason, code="RULE_NOT_PUBLISHED"))
@@ -991,12 +1272,20 @@ def build_calculation(caller=call_tool, *, allow_fixture=False):
                 draft_answer="双缺陷参数推导规则尚未发布，无法核对 S、Smax 和 F。",
             )
         evidence = []
-        if "公式" in state["original_query"] and "分档" in state["original_query"]:
+        if (
+            not state.get("resume_data")
+            and "公式" in question and "分档" in question
+            and not any(
+                isinstance(item, dict) and item.get("clause_no") == "表8.3.4-1"
+                and re.search(r"(?m)^\s*\|", item.get("quote") or "")
+                for item in rule.get("evidence", [])
+            )
+        ):
             from app.agent.workflow.research import passages, search_evidence
 
             items, _ = await search_evidence("计算公式 地区重要性参数 K 表8.3.4-1 分档")
             for item in passages(items):
-                if item["clause_no"] in references(rule):
+                if item["clause_no"] == "表8.3.4-1" and item["clause_no"] in references(rule):
                     evidence.append(item)
                     emit("evidence", item)
         return dict(rule=rule, evidence=evidence)
@@ -1120,7 +1409,7 @@ def build_calculation(caller=call_tool, *, allow_fixture=False):
             )
             if out.get("error"):
                 issue = f"场景 {point}：{out.get('message') or out['error']}。"
-                if not results and out["error"] in {
+                if not results and not state.get("illustrative") and out["error"] in {
                     "INVALID_PARAMETER",
                     "MISSING_PARAMETERS",
                     "AMBIGUOUS_MAPPING",
@@ -1152,16 +1441,17 @@ def build_calculation(caller=call_tool, *, allow_fixture=False):
         return dict(results=results, scenario_ids=ids, issue=issue)
 
     async def plot(state):
-        chart = await invoke(
-            "plot_curve",
-            dict(
-                result_ids=state["scenario_ids"],
-                x_axis=state["axis"],
-                y_axis=state["kind"],
-                rule_version=state["rule"]["rule_version"],
-            ),
-            caller,
+        args = dict(
+            result_ids=state["scenario_ids"],
+            x_axis=state["axis"],
+            y_axis=state["kind"],
+            rule_version=state["rule"]["rule_version"],
         )
+        if state.get("illustrative"):
+            args["fixed_parameters_summary"] = "演示参数 " + "，".join(
+                f"{name} = {state['params'][name]}" for name in ("F", "E", "T")
+            )
+        chart = await invoke("plot_curve", args, caller)
         if (
             chart.get("chart_type") != "line"
             or chart.get("x_axis") != state["axis"]
@@ -1178,7 +1468,7 @@ def build_calculation(caller=call_tool, *, allow_fixture=False):
         ("plan", plan),
         ("schema", schema),
         ("side_facts", side_facts),
-        ("collect_parameters", collect_parameters),
+        ("collect_parameters", collect),
         ("verify_defects", verify_defects),
         ("calculate", calculate),
         ("plot", plot),
@@ -1189,13 +1479,13 @@ def build_calculation(caller=call_tool, *, allow_fixture=False):
     g.add_edge("plan", "schema")
     g.add_conditional_edges(
         "schema",
-        lambda s: END if s["outcome"] == "blocked" else "side_facts",
+        lambda s: END if s["outcome"] == "blocked" or parameter_range_fields(s["query"]) else "side_facts",
         [END, "side_facts"],
     )
     g.add_edge("side_facts", "collect_parameters")
     g.add_conditional_edges(
         "collect_parameters",
-        lambda s: END if s["outcome"] == "waiting_input" else "verify_defects",
+        lambda s: END if s["outcome"] in ("waiting_input", "blocked") else "verify_defects",
         [END, "verify_defects"],
     )
     g.add_conditional_edges(

@@ -37,8 +37,12 @@ def answer_blocks(text):
             # A source citation may follow the last row of a quoted table.
             line = re.sub(r"(?<=\|)（(?:表\s*)?\d+[.\d-]*）\s*$", "", lines[i])
             row = cells(line)
-            if len(row) != len(header):
+            if not row:
                 break
+            if len(row) < len(header):
+                row += [""] * (len(header) - len(row))
+            elif len(row) > len(header):
+                row = row[: len(header)]
             rows.append(row)
             i += 1
         blocks.append({"type": "table", "columns": header, "rows": rows})

@@ -9,6 +9,9 @@ from app.agent.prompts import CHITCHAT_REPLY, INTENT_LABEL
 from app.agent.state import PendingTask, State
 from app.agent.tools import emit
 from app.agent.utils.reply import emit_final_answer
+from app.agent.workflow.index_calculation import (
+    SHARED_VALUE, parameter_range_fields, wants_missing_parameter_guidance,
+)
 from log import trace
 
 
@@ -26,6 +29,13 @@ async def node_load_context(state: State):
         resume_data={}, search_query="", draft_answer="", evidence=[],
         outcome="completed", route="recognize",
     )
+    if not query.startswith(("新问题", "另问")) and parameter_range_fields(query):
+        calculations = [pending[key] for key in candidates if pending[key]["intent"] == "compute"]
+        # 只借用指标上下文，保留原待办和它的补参状态。
+        if len(calculations) == 1 and not re.search(r"\b(?:RI|MI)\b", query, re.I):
+            update["original_query"] = calculations[0]["original_query"]
+        update.update(intent="compute", route="dispatch")
+        return update
     if not candidates or classify_turn(query) == "chitchat":
         return update
     mentioned = [key for key in candidates if key in query]
@@ -33,9 +43,15 @@ async def node_load_context(state: State):
         target = "ambiguous"
     elif len(mentioned) == 1:
         target = mentioned[0]
-    elif query.startswith(("补充", "更正", "修正")) and len(candidates) == 1:
+    elif query.startswith(("补充", "更正", "修正", "演示用")) and len(candidates) == 1:
         target = next(iter(candidates))
-    elif len(candidates) == 1 and re.match(r"^[FEKTGD]\s*[=＝]",query,re.I):
+    elif wants_missing_parameter_guidance(query) and not query.startswith(("新问题", "另问")):
+        calculations = [key for key in candidates if pending[key]["intent"] == "compute"]
+        target = calculations[0] if len(calculations) == 1 else "ambiguous"
+    elif len(candidates) == 1 and (
+        re.match(r"^[FEKTGD]\s*[=＝]", query, re.I)
+        or (pending[next(iter(candidates))]["intent"] == "compute" and SHARED_VALUE.fullmatch(query))
+    ):
         target = next(iter(candidates))
     elif query.startswith(("新问题", "另问")):
         return update

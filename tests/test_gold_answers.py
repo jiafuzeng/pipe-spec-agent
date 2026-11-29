@@ -59,10 +59,10 @@ class GoldAnswerTests(unittest.TestCase):
 
     def test_repair_index_matches_the_formula(self):
         seventh = self.cases["SPEC-07"]["answer"]
-        for k, value in ((0, "4.5"), (3, "4.8"), (6, "5.1"), (10, "5.5")):
-            self.assertEqual(_ri(6, k, 6, 0), Decimal(value))
+        for k, value in ((0, "3.65"), (3, "3.95"), (6, "4.25"), (10, "4.65")):
+            self.assertEqual(_ri(5, k, 3, 0), Decimal(value))
             self.assertIn(value, seventh)
-        self.assertIn("用户确认前", self.data["protocol"] + seventh)
+        self.assertIn("演示固定", seventh)
 
         ninth = self.cases["SPEC-09"]["answer"]
         self.assertEqual(_ri("5.5", 6, 6, 10), Decimal("6.25"))

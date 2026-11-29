@@ -62,6 +62,8 @@ def _working(name, args):
         return f"正在读取 {args.get('calculation_type', '')} 计算规则"
     if name == "lookup_defect_score":
         return f"正在核对缺陷分值：{args.get('defect')}，等级 {args.get('grade')}"
+    if name == "suggest_ri_sweep_baseline":
+        return "正在按规则选取演示参数"
     if name == "calculate_index":
         detail = _param_text(args.get("parameters"))
         kind = args.get("calculation_type") or "指标"

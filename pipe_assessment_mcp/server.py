@@ -18,6 +18,7 @@ from pipe_assessment_mcp.domain import (
     result_id,
     rulebook,
     substitution_text,
+    suggest_ri_baseline,
     sweep_reading,
     worksheet,
 )
@@ -123,6 +124,21 @@ def lookup_defect_score(defect: str, grade: int, rule_version: str) -> dict:
     if len(rows) != 1:
         return {"error": "AMBIGUOUS_MAPPING", "candidates": rows}
     return {"row": rows[0], "rule_version": rule_version}
+
+
+@server.tool()
+def suggest_ri_sweep_baseline(rule_version: str, k_values: list[str]) -> dict:
+    """Choose fixed parameters for an illustrative RI sensitivity analysis."""
+    rule = rulebook("RI", rule_version) or worksheet("RI", rule_version)
+    if not rule or rule.get("fixture_only"):
+        return {"error": "RULE_NOT_AVAILABLE"}
+    if not 2 <= len(k_values) <= 100:
+        return {"error": "INVALID_PARAMETER"}
+    try:
+        proposal = suggest_ri_baseline(rule, k_values)
+    except ValueError:
+        return {"error": "INVALID_PARAMETER"}
+    return proposal or {"error": "NO_DEMO_BASELINE"}
 
 
 @server.tool()
